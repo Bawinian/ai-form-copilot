@@ -30,20 +30,21 @@ export const DEFAULT_VAULT_ENTRIES: VaultEntry[] = [
   },
 ];
 
-const ENV_GEMINI_API_KEY = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() || '';
+const ENV_DEEPSEEK_API_KEY =
+  (import.meta.env.VITE_DEEPSEEK_API_KEY as string | undefined)?.trim() || '';
 
-export const HAS_BUILTIN_AI_KEY = ENV_GEMINI_API_KEY.length > 0;
+export const HAS_BUILTIN_AI_KEY = ENV_DEEPSEEK_API_KEY.length > 0;
 
 /**
  * Resolves the active API key: user's BYOK key overrides the built-in default key.
  */
 export function getEffectiveApiKey(settings: AppSettings): string {
-  return settings.geminiApiKey.trim() || ENV_GEMINI_API_KEY;
+  return (settings.apiKey || '').trim() || ENV_DEEPSEEK_API_KEY;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  geminiApiKey: '',
-  model: 'gemini-3.8-flash',
+  apiKey: '',
+  model: 'deepseek-chat',
   zeroExposureMode: true,
 };
 
@@ -98,9 +99,17 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const validModel =
+      parsed.model === 'deepseek-chat' || parsed.model === 'deepseek-reasoner'
+        ? parsed.model
+        : DEFAULT_SETTINGS.model;
     return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+      model: validModel,
+      zeroExposureMode:
+        typeof parsed.zeroExposureMode === 'boolean'
+          ? parsed.zeroExposureMode
+          : DEFAULT_SETTINGS.zeroExposureMode,
     };
   } catch {
     return DEFAULT_SETTINGS;

@@ -1,5 +1,11 @@
 import type { ActiveSubjectCard, ChatMessage } from '../components/ChatHome';
 
+export interface PendingMissingField {
+  selector: string;
+  label: string;
+  isSecure: boolean;
+}
+
 export interface ChatThread {
   id: string;
   title: string;
@@ -7,6 +13,8 @@ export interface ChatThread {
   messages: ChatMessage[];
   activeCard: ActiveSubjectCard | null;
   formValues: Record<string, { value: string; isAi: boolean }>;
+  draft: string;
+  pendingMissingFields?: PendingMissingField[];
 }
 
 const THREADS_STORAGE_KEY = 'formbuddy_chat_threads_v1';
@@ -23,6 +31,7 @@ export function createSeedThread(): ChatThread {
       totalCount: 11,
     },
     formValues: {},
+    draft: '',
     messages: [
       {
         id: 'seed-user-1',
@@ -51,6 +60,7 @@ export function createBlankThread(): ChatThread {
     messages: [],
     activeCard: null,
     formValues: {},
+    draft: '',
   };
 }
 
@@ -59,7 +69,11 @@ export function loadThreads(): ChatThread[] {
     const raw = localStorage.getItem(THREADS_STORAGE_KEY);
     if (!raw) return [createSeedThread()];
     const parsed = JSON.parse(raw) as ChatThread[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [createSeedThread()];
+    if (!Array.isArray(parsed) || parsed.length === 0) return [createSeedThread()];
+    return parsed.map((t) => ({
+      ...t,
+      draft: typeof t.draft === 'string' ? t.draft : '',
+    }));
   } catch {
     return [createSeedThread()];
   }

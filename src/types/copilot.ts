@@ -28,6 +28,8 @@ export interface ScrapedField {
   tagName: 'input' | 'textarea' | 'select';
   label: string;
   placeholder: string;
+  autocomplete?: string;
+  maxLength?: number;
   required: boolean;
   currentValue: string;
   options?: string[];
@@ -48,7 +50,7 @@ export interface HydratedFieldMapping extends FieldMapping {
 }
 
 export interface AppSettings {
-  geminiApiKey: string;
-  model: 'gemini-3.8-flash' | 'gemini-3.5-flash-lite';
+  apiKey: string;
+  model: 'deepseek-chat' | 'deepseek-reasoner';
   zeroExposureMode: boolean;
 }

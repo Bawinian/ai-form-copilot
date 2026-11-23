@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Lock,
@@ -11,11 +11,15 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
-import { ChatHome, type ChatMessage } from './components/ChatHome';
+import { ChatHome, type ChatMessage, type SecureEntryInput } from './components/ChatHome';
 import { MyInfoView } from './components/MyInfoView';
 import { SettingsView } from './components/SettingsView';
-import { SubjectCardWorkspace } from './components/SubjectCardWorkspace';
+import {
+  SubjectCardWorkspace,
+  type WorkspaceFormSnapshot,
+} from './components/SubjectCardWorkspace';
 import { routeChatMessage } from './services/chatRouter';
+import { buildStructuredFollowUp, isSecureField } from './services/piiGuard';
 import {
   clearThreads,
   createBlankThread,
@@ -49,6 +53,9 @@ export const App: React.FC = () => {
   const [threads, setThreads] = useState<ChatThread[]>(() => loadThreads());
   const [activeThreadId, setActiveThreadId] = useState<string>(() => loadThreads()[0].id);
   const [isThinking, setIsThinking] = useState(false);
+  const [autoFillOnOpen, setAutoFillOnOpen] = useState(false);
+  const workspaceSnapshotsRef = useRef<Record<string, WorkspaceFormSnapshot>>({});
+  const lastNotifiedSummaryRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     saveThreads(threads);
@@ -69,16 +76,123 @@ export const App: React.FC = () => {
     }));
   };
 
+  const handleOpenSubjectCard = (autoFill = false) => {
+    setAutoFillOnOpen(autoFill);
+    setScreen('subject_card');
+  };
+
+  const handleExitSubjectCard = () => {
+    const thread = activeThread;
+    setScreen('chat');
+    setAutoFillOnOpen(false);
+
+    const snap = workspaceSnapshotsRef.current[thread.id];
+    if (!snap || !snap.hasAttemptedFill || snap.totalFields === 0 || !thread.activeCard) return;
+
+    const summaryKey = `${snap.filledCount}/${snap.totalFields}/${snap.missingFields.map((f) => f.selector).join(',')}`;
+    if (lastNotifiedSummaryRef.current[thread.id] === summaryKey) return;
+    lastNotifiedSummaryRef.current[thread.id] = summaryKey;
+
+    if (snap.missingFields.length === 0) {
+      updateThread(thread.id, (t) => ({ ...t, pendingMissingFields: [] }));
+      pushMessageToThread(thread.id, {
+        role: 'assistant',
+        text: `🎉 Awesome! All ${snap.totalFields} fields on ${thread.activeCard.domain} are filled. Open the link anytime to double-check and submit!`,
+        ctaLabel: 'Open Link',
+      });
+      return;
+    }
+
+    const followUp = buildStructuredFollowUp(thread.activeCard.domain, snap.missingFields);
+    updateThread(thread.id, (t) => ({
+      ...t,
+      pendingMissingFields: snap.missingFields.map((f) => ({
+        selector: f.selector,
+        label: f.label,
+        isSecure: isSecureField(f),
+      })),
+    }));
+    pushMessageToThread(thread.id, {
+      role: 'assistant',
+      text: followUp.text,
+      hasSecurePrompt: followUp.hasSecureFields,
+      suggestedChips: ['Open my form'],
+    });
+  };
+
+  const handleSubmitSecureEntries = (entries: SecureEntryInput[]) => {
+    const threadId = activeThread.id;
+    let latestVault = vault;
+    const savedKeys: string[] = [];
+    const formPatch: Record<string, { value: string; isAi: boolean }> = {};
+    const matchedSelectors = new Set<string>();
+    const pending = activeThread.pendingMissingFields ?? [];
+
+    for (const entry of entries) {
+      const normalizedKey = entry.label
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '_')
+        .replace(/^_|_$/g, '');
+      savedKeys.push(`{{${normalizedKey}}}`);
+
+      if (entry.saveToVault) {
+        latestVault = upsertVaultEntry({
+          key: normalizedKey,
+          label: entry.label,
+          category: 'custom',
+          value: entry.value,
+        });
+      }
+
+      // Match against any pending missing field on the active form
+      const match = pending.find(
+        (p) =>
+          p.label.toLowerCase().includes(entry.label.toLowerCase()) ||
+          entry.label.toLowerCase().includes(p.label.toLowerCase())
+      );
+      if (match) {
+        formPatch[match.selector] = { value: entry.value, isAi: false };
+        matchedSelectors.add(match.selector);
+      }
+    }
+
+    setVault(latestVault);
+    updateThread(threadId, (t) => ({
+      ...t,
+      formValues: { ...t.formValues, ...formPatch },
+      pendingMissingFields: (t.pendingMissingFields ?? []).filter(
+        (p) => !matchedSelectors.has(p.selector)
+      ),
+      messages: [
+        ...t.messages,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          role: 'user',
+          text: `🔒 Securely saved ${entries.length} field${entries.length === 1 ? '' : 's'} on-device (${savedKeys.join(', ')})`,
+        },
+        {
+          id: `${Date.now()}-${Math.random()}-reply`,
+          role: 'assistant',
+          text: `Locked and saved locally! Only the key names (${savedKeys.join(', ')}) were shared — raw values never leave your device.${matchedSelectors.size > 0 ? ' I also applied them straight to your open form.' : ''}`,
+          ctaLabel: t.activeCard ? 'Open Link' : undefined,
+        },
+      ],
+    }));
+  };
+
   const handleCreateNewChat = () => {
     const fresh = createBlankThread();
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
+    setAutoFillOnOpen(false);
     setScreen('chat');
     setDrawerOpen(false);
   };
 
   const handleSelectThread = (threadId: string) => {
     setActiveThreadId(threadId);
+    setAutoFillOnOpen(false);
     setScreen('chat');
     setDrawerOpen(false);
   };
@@ -138,6 +252,10 @@ export const App: React.FC = () => {
 
     setIsThinking(true);
     try {
+      const pendingNormalFields = (activeThread.pendingMissingFields ?? [])
+        .filter((f) => !f.isSecure)
+        .map((f) => ({ selector: f.selector, label: f.label }));
+
       const result = await routeChatMessage({
         userText: text,
         recentHistory: activeThread.messages.map((m) => ({ role: m.role, text: m.text })),
@@ -146,26 +264,41 @@ export const App: React.FC = () => {
         activeCardSummary: activeThread.activeCard
           ? `${activeThread.activeCard.title} (${activeThread.activeCard.filledCount}/${activeThread.activeCard.totalCount} filled)`
           : null,
+        pendingNormalFields,
       });
 
       if (result.save_to_info && result.save_to_info.length > 0) {
         let latestVault = vault;
         for (const item of result.save_to_info) {
-          // Normalize common aliases so "CGPA" / "Cumulative GPA" always updates the main GPA key
           const normalizedKey = /^(CGPA|CUMULATIVE_GPA|GPA)$/i.test(item.key) ? 'GPA' : item.key;
           latestVault = upsertVaultEntry({ ...item, key: normalizedKey });
         }
         setVault(latestVault);
       }
 
+      const formPatch: Record<string, { value: string; isAi: boolean }> = {};
+      const updatedSelectors = new Set<string>();
+      if (result.form_updates) {
+        for (const upd of result.form_updates) {
+          formPatch[upd.selector] = { value: upd.value, isAi: false };
+          updatedSelectors.add(upd.selector);
+        }
+      }
+
       updateThread(threadId, (t) => ({
         ...t,
+        formValues: updatedSelectors.size > 0 ? { ...t.formValues, ...formPatch } : t.formValues,
+        pendingMissingFields:
+          updatedSelectors.size > 0
+            ? (t.pendingMissingFields ?? []).filter((p) => !updatedSelectors.has(p.selector))
+            : t.pendingMissingFields,
         activeCard: result.linkPreview
           ? {
               title: result.linkPreview.title,
               domain: result.linkPreview.domain,
-              filledCount: 9,
-              totalCount: 11,
+              url: result.linkPreview.url,
+              filledCount: 0,
+              totalCount: 0,
             }
           : t.activeCard,
         messages: [
@@ -174,7 +307,11 @@ export const App: React.FC = () => {
             id: `${Date.now()}-${Math.random()}`,
             role: 'assistant',
             text: result.reply,
+            linkPreview: result.linkPreview
+              ? { title: result.linkPreview.title, domain: result.linkPreview.domain }
+              : undefined,
             ctaLabel: result.ctaLabel,
+            quickFillLabel: result.quickFillLabel,
             savedItems: result.save_to_info,
             suggestedChips: result.suggested_chips,
           },
@@ -182,7 +319,7 @@ export const App: React.FC = () => {
       }));
 
       if (result.open_active_card && (activeThread.activeCard || result.linkPreview)) {
-        window.setTimeout(() => setScreen('subject_card'), 350);
+        window.setTimeout(() => handleOpenSubjectCard(false), 350);
       }
     } finally {
       setIsThinking(false);
@@ -240,7 +377,7 @@ export const App: React.FC = () => {
     <div className="phone-viewport">
       <header className="top-bar">
         {screen === 'subject_card' ? (
-          <button type="button" className="top-left-btn" onClick={() => setScreen('chat')}>
+          <button type="button" className="top-left-btn" onClick={handleExitSubjectCard}>
             <ArrowLeft size={18} />
             <span>Chat</span>
           </button>
@@ -305,9 +442,17 @@ export const App: React.FC = () => {
         <ChatHome
           messages={activeThread.messages}
           activeCard={activeThread.activeCard}
+          draft={activeThread.draft}
           isThinking={isThinking}
+          pendingSecureLabels={(activeThread.pendingMissingFields ?? [])
+            .filter((f) => f.isSecure)
+            .map((f) => f.label)}
+          onDraftChange={(value) =>
+            updateThread(activeThread.id, (t) => ({ ...t, draft: value }))
+          }
           onSendMessage={(text) => void handleSendMessage(text)}
-          onOpenSubjectCard={() => setScreen('subject_card')}
+          onSubmitSecureEntries={handleSubmitSecureEntries}
+          onOpenSubjectCard={handleOpenSubjectCard}
           onUploadScreenshot={handleUploadScreenshot}
         />
       )}
@@ -322,9 +467,11 @@ export const App: React.FC = () => {
           }}
         >
           <SubjectCardWorkspace
-            key={activeThread.id}
+            key={`${activeThread.id}-${activeThread.activeCard.url ?? 'demo'}`}
             threadId={activeThread.id}
             domain={activeThread.activeCard.domain}
+            url={activeThread.activeCard.url}
+            autoFillOnOpen={autoFillOnOpen}
             vault={vault}
             settings={settings}
             savedFormValues={activeThread.formValues}
@@ -340,8 +487,18 @@ export const App: React.FC = () => {
                   : null,
               }))
             }
+            onSnapshotChange={(snap) => {
+              workspaceSnapshotsRef.current[activeThread.id] = snap;
+            }}
+            onLoginWallDetected={(dom) => {
+              pushMessageToThread(activeThread.id, {
+                role: 'assistant',
+                text: `Heads up! ${dom} looks like it requires a login first. Sign in inside the card, then tap the FormBuddy button when the form appears.`,
+              });
+            }}
             onBackToChatWithNote={(note) => {
               pushMessageToThread(activeThread.id, { role: 'assistant', text: note });
+              setAutoFillOnOpen(false);
               setScreen('chat');
             }}
           />

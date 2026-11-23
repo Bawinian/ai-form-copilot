@@ -10,7 +10,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange, onWipeAll }) => {
-  const usingCustomKey = settings.geminiApiKey.trim().length > 0;
+  const usingCustomKey = (settings.apiKey || '').trim().length > 0;
 
   return (
     <div className="page-scroll">
@@ -40,28 +40,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange, 
           <Sparkles size={14} />
           <span>
             {usingCustomKey
-              ? 'Using your own Gemini API key (BYOK)'
+              ? 'Using your own DeepSeek API key (BYOK)'
               : HAS_BUILTIN_AI_KEY
-                ? 'Built-in FormBuddy AI is active'
+                ? 'Built-in FormBuddy AI is active (DeepSeek)'
                 : 'Offline mode (add a key below to enable AI)'}
           </span>
         </div>
 
         <div className="field-group">
-          <label htmlFor="gemini-api-key">Bring Your Own Key (Optional override)</label>
+          <label htmlFor="deepseek-api-key">Bring Your Own Key (Optional override)</label>
           <input
-            id="gemini-api-key"
+            id="deepseek-api-key"
             type="password"
-            placeholder="Leave blank to use built-in AI, or paste AIza..."
-            value={settings.geminiApiKey}
-            onChange={(e) => onChange({ ...settings, geminiApiKey: e.target.value })}
+            placeholder="Leave blank to use built-in AI, or paste sk-..."
+            value={settings.apiKey}
+            onChange={(e) => onChange({ ...settings, apiKey: e.target.value })}
           />
         </div>
 
         <div className="field-group">
-          <label htmlFor="gemini-model">Speed & Quality</label>
+          <label htmlFor="deepseek-model">Speed & Quality</label>
           <select
-            id="gemini-model"
+            id="deepseek-model"
             value={settings.model}
             onChange={(e) =>
               onChange({
@@ -70,8 +70,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange, 
               })
             }
           >
-            <option value="gemini-3.8-flash">Balanced & Smart (Gemini 3.8 Flash)</option>
-            <option value="gemini-3.5-flash-lite">Extra Fast (Gemini 3.5 Flash-Lite)</option>
+            <option value="deepseek-chat">Fast & Smart (DeepSeek Chat)</option>
+            <option value="deepseek-reasoner">Deep Thinking (DeepSeek Reasoner)</option>
           </select>
         </div>
       </section>

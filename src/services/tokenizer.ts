@@ -1,4 +1,5 @@
 import type { FieldMapping, HydratedFieldMapping, ScrapedField, VaultEntry } from '../types/copilot';
+import { formatValueForField } from './fieldHelpers';
 
 const TOKEN_PATTERN = /\{\{([A-Z0-9_]+)\}\}/g;
 
@@ -42,8 +43,9 @@ export function hydrateFieldMappings(
   const fieldBySelector = new Map(scrapedFields.map((f) => [f.selector, f]));
 
   return mappings.map((mapping) => {
-    const { value: hydratedValue, usedVaultToken } = hydrateTokenString(mapping.value, vault);
+    const { value: rawHydrated, usedVaultToken } = hydrateTokenString(mapping.value, vault);
     const field = fieldBySelector.get(mapping.selector);
+    const hydratedValue = formatValueForField(rawHydrated, field);
 
     const isExactVaultToken =
       usedVaultToken && !mapping.is_ai_generated && hydratedValue.trim().length > 0;

@@ -1,5 +1,5 @@
-import React from 'react';
-import { Lock, MessageCirclePlus, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Lock, MessageCirclePlus, Plus, Trash2, X } from 'lucide-react';
 import type { VaultEntry } from '../types/copilot';
 
 interface MyInfoViewProps {
@@ -22,14 +22,103 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
   onDelete,
   onAddByChatting,
 }) => {
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newLabel, setNewLabel] = useState('');
+  const [newValue, setNewValue] = useState('');
+  const [newCategory, setNewCategory] = useState<VaultEntry['category']>('personal');
+
+  const handleAddSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const label = newLabel.trim();
+    const value = newValue.trim();
+    if (!label || !value) return;
+
+    const key = label
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+
+    onUpsert({
+      key: key || `CUSTOM_${Date.now()}`,
+      label,
+      value,
+      category: newCategory,
+    });
+    setNewLabel('');
+    setNewValue('');
+    setShowAddForm(false);
+  };
+
   return (
     <div className="page-scroll">
-      <h1 className="page-title">My Info</h1>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <h1 className="page-title" style={{ margin: 0 }}>My Info</h1>
+        <button
+          type="button"
+          className="buddy-primary-pill"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '8px 12px', fontSize: '0.82rem' }}
+          aria-label="Add new saved info"
+          onClick={() => setShowAddForm((v) => !v)}
+        >
+          {showAddForm ? <X size={15} /> : <Plus size={15} />}
+          <span>{showAddForm ? 'Cancel' : 'Add'}</span>
+        </button>
+      </div>
 
       <div className="privacy-banner">
         <Lock size={15} />
         <span>Stored only on your phone — never sent to AI</span>
       </div>
+
+      {showAddForm && (
+        <form className="info-section-card" onSubmit={handleAddSubmit}>
+          <h3>Add New Info</h3>
+          <div className="field-group">
+            <label htmlFor="new-info-label">Field Name</label>
+            <input
+              id="new-info-label"
+              type="text"
+              placeholder="e.g., Country, Street Address, Postal Code"
+              value={newLabel}
+              onChange={(e) => setNewLabel(e.target.value)}
+              autoFocus
+            />
+          </div>
+          <div className="field-group">
+            <label htmlFor="new-info-value">Your Answer</label>
+            <input
+              id="new-info-value"
+              type="text"
+              placeholder="e.g., United States"
+              value={newValue}
+              onChange={(e) => setNewValue(e.target.value)}
+            />
+          </div>
+          <div className="field-group">
+            <label htmlFor="new-info-category">Section</label>
+            <select
+              id="new-info-category"
+              value={newCategory}
+              onChange={(e) => setNewCategory(e.target.value as VaultEntry['category'])}
+            >
+              {SECTIONS.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.title}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="submit"
+            className="card-cta-btn"
+            style={{ marginTop: 4 }}
+            disabled={!newLabel.trim() || !newValue.trim()}
+          >
+            <Plus size={16} />
+            <span>Save to My Info</span>
+          </button>
+        </form>
+      )}
 
       {SECTIONS.map((section) => {
         const items = entries.filter((e) => e.category === section.id);
