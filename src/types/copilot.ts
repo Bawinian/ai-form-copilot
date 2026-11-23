@@ -1,0 +1,54 @@
+export type CoPilotActionType =
+  | 'AUTO_FILL'
+  | 'ASK_USER'
+  | 'SOLVE_CAPTCHA'
+  | 'UPLOAD_FILE';
+
+export interface FieldMapping {
+  selector: string;
+  value: string;
+  confidence: number;
+  is_ai_generated: boolean;
+}
+
+export interface CoPilotActionResponse {
+  action: CoPilotActionType;
+  target_field_id?: string;
+  missing_field?: string;
+  short_prompt: string;
+  suggested_chips?: string[];
+  field_mappings?: FieldMapping[];
+}
+
+export interface ScrapedField {
+  selector: string;
+  id: string;
+  name: string;
+  type: string;
+  tagName: 'input' | 'textarea' | 'select';
+  label: string;
+  placeholder: string;
+  required: boolean;
+  currentValue: string;
+  options?: string[];
+}
+
+export interface VaultEntry {
+  key: string; // e.g., FIRST_NAME -> {{FIRST_NAME}}
+  label: string;
+  category: 'personal' | 'academic' | 'professional' | 'custom';
+  value: string;
+}
+
+export interface HydratedFieldMapping extends FieldMapping {
+  tokenizedValue: string;
+  hydratedValue: string;
+  source: 'layer1_vault' | 'layer2_vault' | 'layer2_ai';
+  label: string;
+}
+
+export interface AppSettings {
+  geminiApiKey: string;
+  model: 'gemini-3.8-flash' | 'gemini-3.5-flash-lite';
+  zeroExposureMode: boolean;
+}

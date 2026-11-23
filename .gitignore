@@ -1,0 +1,8 @@
+node_modules
+dist
+android/app/build
+android/.gradle
+.env
+.env.local
+*.log
+tsconfig.tsbuildinfo
