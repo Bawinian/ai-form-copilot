@@ -1,6 +1,5 @@
 import type { AppSettings, CoPilotActionResponse, ScrapedField, VaultEntry } from '../types/copilot';
 import { callDeepSeekJson } from './deepseekClient';
-import { buildMaskedVaultSchema } from './tokenizer';
 import { getEffectiveApiKey } from './vault';
 
 export interface Layer2InvocationResult {
@@ -9,9 +8,137 @@ export interface Layer2InvocationResult {
   usedFallback: boolean;
 }
 
+export type PullContextScope = 'form_title' | 'issuer_domain' | 'nearby_fields' | 'all_vault_keys';
+
+export interface FormContextProvider {
+  formTitle?: string;
+  issuerDomain?: string; // Hostname/clean path only — query strings stripped
+  nearbyFields?: Array<{ num: number; label: string; filled: boolean }>;
+}
+
+export interface FieldChatTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface FieldSaveSuggestion {
+  key: string;
+  label: string;
+  value: string;
+  category: VaultEntry['category'];
+}
+
+export interface FieldChatResponse {
+  reply: string;
+  fill_value?: string | string[] | null;
+  is_ai_generated?: boolean;
+  suggested_chips?: string[];
+  need_context?: PullContextScope[];
+  save_entry?: FieldSaveSuggestion | null;
+  pulledContextScopes?: PullContextScope[];
+}
+
+// Prefix-stable system prompts (identical byte-for-byte across calls for DeepSeek KV cache hits!)
+const BATCH_SYSTEM_PROMPT = [
+  'You are FormFilla, a concise, privacy-first form co-pilot.',
+  'PRIVACY: Never see/invent raw PII. Map personal fields ONLY using exact {{KEY}} placeholders from vk (is_ai_generated:false). Never request/invent passwords, PINs, SSNs, cards, or IDs.',
+  'QUIZ/CHOICE RULE: For knowledge, trivia, exam, or objective multiple-choice questions (radio_group/checkbox_group/select) where no personal vk applies, pick the most likely correct option label verbatim (is_ai_generated:true).',
+  'PERSONAL RULE: Never fabricate personal facts (street, postal code, reference name, phone, DOB) if missing from vk — omit them.',
+  'ESSAYS: For open-ended textareas, draft a warm 2-sentence answer using {{MAJOR}}/{{UNIVERSITY}}/{{ACADEMIC_BIO}} if present (is_ai_generated:true).',
+  'Return ONLY valid JSON: {"action":"AUTO_FILL"|"ASK_USER","short_prompt":string,"suggested_chips"?:string[],"field_mappings":[{"selector":string,"value":string,"confidence":number,"is_ai_generated":boolean}]}',
+].join('\n');
+
+const FIELD_CHAT_SYSTEM_PROMPT = [
+  'You are FormFilla, a warm, playful, ultra-concise form assistant (1-2 friendly sentences, zero jargon).',
+  'PRIVACY: You only see vault key names vk=[{k,l}], never raw values. Reference stored info via {{KEY}} tokens (is_ai_generated:false). Never ask for passwords, SSNs, cards, or PINs.',
+  'DIRECT FILL vs ADVICE:',
+  '- If the user asks a question or needs advice (not asking to fill yet), set fill_value:null and give crisp guidance + 1-3 short suggested_chips.',
+  '- If the user asks to fill, suggest/pick the best answer, look up a fact/code, solve a quiz/multiple-choice question, or draft text, put the clean final answer in fill_value (string, or string[] for checkbox_group) matching options format when given.',
+  '- For quiz/test or choice fields with no matching vk, ALWAYS pick the most likely correct option (is_ai_generated:true) and explain briefly why.',
+  'ON-DEMAND CONTEXT: You do NOT see the website/company by default. ONLY if genuinely needed (e.g. "Why this company?"), return {"reply":"","need_context":["form_title","issuer_domain"]} (allowed: form_title, issuer_domain, nearby_fields, all_vault_keys). Otherwise never set need_context.',
+  'AUTO-SAVE: If the user shares a reusable personal/academic/professional fact (NOT confidential PII/passwords and NOT quiz trivia), include save_entry:{key,label,value,category} using clean SCREAMING_SNAKE_CASE keys (reusing matching keys from vk when appropriate).',
+  'Return ONLY valid JSON: {"reply":string,"fill_value"?:string|string[]|null,"is_ai_generated"?:boolean,"suggested_chips"?:string[],"need_context"?:string[],"save_entry"?:{"key":string,"label":string,"value":string,"category":"personal"|"academic"|"professional"|"custom"}|null}',
+].join('\n');
+
 /**
- * Layer 2: Stateless DeepSeek structured JSON form-filling co-pilot.
- * Zero PII leaves the device: only scraped DOM labels/selectors and {{TOKEN}} keys are sent.
+ * Compact vault key schema ({k, l}) filtered to top relevant entries when vault grows large.
+ */
+function compactVaultKeys(vault: VaultEntry[], hintText = '', maxKeys = 14): Array<{ k: string; l: string }> {
+  if (vault.length <= maxKeys) {
+    return vault.map((v) => ({ k: v.key, l: v.label }));
+  }
+  const words = new Set(
+    hintText
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3)
+  );
+  const scored = vault.map((v) => {
+    const hay = `${v.key} ${v.label} ${v.category}`.toLowerCase();
+    let score = 0;
+    for (const w of words) {
+      if (hay.includes(w)) score += 3;
+    }
+    if (v.category === 'personal' || v.category === 'academic') score += 1;
+    return { v, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, maxKeys).map(({ v }) => ({ k: v.key, l: v.label }));
+}
+
+/**
+ * Token-safe field serializer: sends full labels for small choice lists (<= 25),
+ * and only count + 3 format samples for huge dropdowns (like 250 countries/schools).
+ */
+function serializeFieldCompact(f: ScrapedField, includeSelector = false): Record<string, unknown> {
+  const obj: Record<string, unknown> = {
+    l: f.label,
+    t: f.type,
+  };
+  if (includeSelector) obj.s = f.selector;
+  if (f.tagName === 'textarea') obj.tag = 'textarea';
+  if (f.maxLength && f.maxLength <= 64) obj.max = f.maxLength;
+  if (f.autocomplete) obj.ac = f.autocomplete;
+  if (f.placeholder && f.placeholder.toLowerCase() !== f.label.toLowerCase()) {
+    obj.ph = f.placeholder.slice(0, 60);
+  }
+  const cleanOpts = (f.options ?? []).filter(
+    (o) => o.trim() && !/^(select|choose|--|please)/i.test(o.trim())
+  );
+  if (cleanOpts.length > 0) {
+    if (cleanOpts.length <= 25) {
+      obj.opts = cleanOpts;
+    } else {
+      obj.opts_count = cleanOpts.length;
+      obj.sample_opts = cleanOpts.slice(0, 3);
+    }
+  }
+  return obj;
+}
+
+/**
+ * Checks whether calling Layer 2 batch AI is worthwhile (saves tokens by skipping
+ * forms whose remaining fields are purely unguessable personal facts with no essays/quizzes).
+ */
+function hasBatchAiCandidate(unmatchedFields: ScrapedField[], vault: VaultEntry[]): boolean {
+  const vaultWords = new Set(
+    vault
+      .flatMap((v) => `${v.key} ${v.label}`.toLowerCase().split(/[^a-z0-9]+/))
+      .filter((w) => w.length >= 3 && !['name', 'info', 'code', 'number', 'address'].includes(w))
+  );
+
+  for (const f of unmatchedFields) {
+    if (f.tagName === 'textarea') return true;
+    if (f.type === 'radio_group' || f.type === 'checkbox_group' || f.tagName === 'select') return true;
+    const words = `${f.label} ${f.name} ${f.autocomplete || ''}`.toLowerCase().split(/[^a-z0-9]+/);
+    if (words.some((w) => vaultWords.has(w))) return true;
+  }
+  return false;
+}
+
+/**
+ * Layer 2: Token-optimized, prefix-cached DeepSeek batch form co-pilot.
+ * Zero PII leaves the device: only compact field descriptors and {k,l} vault keys are sent.
  */
 export async function runLayer2CoPilot(
   unmatchedFields: ScrapedField[],
@@ -35,22 +162,14 @@ export async function runLayer2CoPilot(
   }
 
   const effectiveKey = getEffectiveApiKey(settings);
-  if (!effectiveKey) {
+  if (!effectiveKey || (!userHint && !hasBatchAiCandidate(unmatchedFields, vault))) {
     const firstField = unmatchedFields[0];
-    const isEssay = firstField.tagName === 'textarea';
     return {
       response: {
-        action: isEssay ? 'AUTO_FILL' : 'ASK_USER',
+        action: 'ASK_USER',
         target_field_id: firstField.selector,
-        missing_field: isEssay
-          ? undefined
-          : firstField.label.toUpperCase().replace(/[^A-Z0-9]+/g, '_'),
-        short_prompt: isEssay
-          ? `Add a DeepSeek API key in Settings for tailored AI drafts, or tap a chip to insert a saved bio into "${firstField.label}".`
-          : `I couldn't find "${firstField.label}" in your saved info. Type it once and save it for future forms.`,
-        suggested_chips: isEssay
-          ? ['Use Academic Bio', 'Use Work Bio', 'Skip Field']
-          : ['Skip Field'],
+        short_prompt: `Tap FormFilla to finish the remaining ${unmatchedFields.length} box${unmatchedFields.length === 1 ? '' : 'es'}.`,
+        suggested_chips: ['Open FormFilla'],
         field_mappings: [],
       },
       latencyMs: Math.max(1, Math.round(performance.now() - start)),
@@ -58,58 +177,168 @@ export async function runLayer2CoPilot(
     };
   }
 
-  const maskedVault = buildMaskedVaultSchema(vault);
-  const sanitizedFields = unmatchedFields.map((f) => ({
-    selector: f.selector,
-    label: f.label,
-    tagName: f.tagName,
-    type: f.type,
-    autocomplete: f.autocomplete || '',
-    placeholder: f.placeholder,
-    required: f.required,
-    options: f.options,
-  }));
-
-  const systemPrompt = [
-    'You are a stateless, ADHD-friendly form-filling co-pilot.',
-    'STRICT PRIVACY RULE: You NEVER see raw user PII. Use exact {{TOKEN}} placeholders from available_vault_tokens whenever a field maps to stored data (set is_ai_generated: false).',
-    'STRICT SECURITY RULE: Never request or invent passwords, PINs, SSNs, credit/debit card numbers, bank accounts, or passport/national ID numbers in normal text — direct the user to Secure Input Mode for confidential fields.',
-    'ONLY map fields that genuinely correspond to a token in available_vault_tokens (for example, "Organization" or "School" -> "{{UNIVERSITY}}", "Address Level 2" or "Town" -> "{{CITY}}", "Full Name" or "Name" -> "{{FULL_NAME}}").',
-    'NEVER invent or hallucinate personal facts (like street addresses, postal codes, phone numbers, dates of birth, or reference names) if no matching token exists — simply omit those fields from field_mappings so the app asks the user directly.',
-    'For open-ended essay/motivation/query/comment textarea fields, draft a concise, warm 2-sentence response referencing {{MAJOR}}, {{UNIVERSITY}}, or {{ACADEMIC_BIO}} where helpful, and set is_ai_generated: true.',
-    'Keep short_prompt under 140 characters. Provide 2-3 quick-tap suggested_chips.',
-    'Return ONLY a valid JSON object matching this exact schema:',
-    '{"action": "AUTO_FILL"|"ASK_USER"|"SOLVE_CAPTCHA"|"UPLOAD_FILE", "target_field_id"?: string, "missing_field"?: string, "short_prompt": string, "suggested_chips"?: string[], "field_mappings": [{"selector": string, "value": string, "confidence": number, "is_ai_generated": boolean}]}',
-  ].join('\n');
-
-  const userPayload = [
-    userHint ? `User quick-tap hint: ${userHint}` : '',
-    `available_vault_tokens: ${JSON.stringify(maskedVault)}`,
-    `unmatched_form_fields: ${JSON.stringify(sanitizedFields)}`,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const allLabels = unmatchedFields.map((f) => f.label).join(' ');
+  const payload: Record<string, unknown> = {
+    vk: compactVaultKeys(vault, allLabels, 20),
+    fields: unmatchedFields.map((f) => serializeFieldCompact(f, true)),
+  };
+  if (userHint) payload.hint = userHint;
 
   const parsed = await callDeepSeekJson<CoPilotActionResponse>({
     apiKey: effectiveKey,
     model: settings.model,
+    maxTokens: 420,
     messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPayload },
+      { role: 'system', content: BATCH_SYSTEM_PROMPT },
+      { role: 'user', content: JSON.stringify(payload) },
     ],
   });
 
+  // Normalize compact selector keys (s or selector)
+  const rawMappings = Array.isArray(parsed.field_mappings) ? parsed.field_mappings : [];
+  const normalizedMappings = rawMappings
+    .map((m) => {
+      const rec = m as unknown as Record<string, unknown>;
+      return {
+        selector: String(rec.selector || rec.s || ''),
+        value: String(rec.value ?? ''),
+        confidence: typeof rec.confidence === 'number' ? rec.confidence : 0.85,
+        is_ai_generated: Boolean(rec.is_ai_generated),
+      };
+    })
+    .filter((m) => m.selector && m.value.trim());
+
   return {
     response: {
-      action: parsed.action || (parsed.field_mappings?.length ? 'AUTO_FILL' : 'ASK_USER'),
+      action: parsed.action || (normalizedMappings.length ? 'AUTO_FILL' : 'ASK_USER'),
       target_field_id: parsed.target_field_id,
       missing_field: parsed.missing_field,
-      short_prompt: parsed.short_prompt || 'Ready to help with the remaining fields.',
+      short_prompt: parsed.short_prompt || 'Ready to help with the remaining boxes.',
       suggested_chips: parsed.suggested_chips,
-      field_mappings: Array.isArray(parsed.field_mappings) ? parsed.field_mappings : [],
+      field_mappings: normalizedMappings,
     },
     latencyMs: Math.max(1, Math.round(performance.now() - start)),
     usedFallback: false,
+  };
+}
+
+/**
+ * Need-to-Know Per-Field Mini-Chat + On-Demand Context Pull (max 1 round-trip).
+ * - Never sends URL, company/issuer, other fields, or raw vault values by default.
+ * - If DeepSeek returns `need_context`, locally attaches ONLY the requested slice and retries once.
+ */
+export async function chatWithFormFillaField(params: {
+  field: ScrapedField;
+  userMessage: string;
+  fieldHistory: FieldChatTurn[];
+  currentFieldStatus: 'empty' | 'filled';
+  vault: VaultEntry[];
+  settings: AppSettings;
+  contextProvider?: FormContextProvider;
+}): Promise<FieldChatResponse> {
+  const {
+    field,
+    userMessage,
+    fieldHistory,
+    currentFieldStatus,
+    vault,
+    settings,
+    contextProvider,
+  } = params;
+
+  const trimmed = userMessage.trim();
+
+  // $0 Local fast-path for trivial clear/reset commands
+  if (/^(clear|empty|erase|reset)(\s+(this|box|field|it))?$/i.test(trimmed)) {
+    return {
+      reply: `Cleared "${field.label}" for you!`,
+      fill_value: '',
+      is_ai_generated: false,
+      suggested_chips: ['Suggest best answer'],
+    };
+  }
+
+  const effectiveKey = getEffectiveApiKey(settings);
+  if (!effectiveKey) {
+    return {
+      reply: 'Add a DeepSeek API key in AI & Privacy so FormFilla can chat and suggest answers.',
+      fill_value: null,
+    };
+  }
+
+  const buildPayload = (pulledScopes: PullContextScope[] = []) => {
+    const includeAllVault = pulledScopes.includes('all_vault_keys');
+    const data: Record<string, unknown> = {
+      f: serializeFieldCompact(field, false),
+      status: currentFieldStatus,
+      vk: includeAllVault
+        ? vault.map((v) => ({ k: v.key, l: v.label }))
+        : compactVaultKeys(vault, `${field.label} ${trimmed}`, 12),
+      msg: trimmed,
+    };
+
+    const tinyHistory = fieldHistory.slice(-4);
+    if (tinyHistory.length > 0) {
+      data.hist = tinyHistory.map((h) => ({ r: h.role === 'user' ? 'u' : 'a', t: h.text.slice(0, 160) }));
+    }
+
+    if (pulledScopes.length > 0 && contextProvider) {
+      const ctx: Record<string, unknown> = {};
+      if (pulledScopes.includes('form_title') && contextProvider.formTitle) {
+        ctx.form_title = contextProvider.formTitle;
+      }
+      if (pulledScopes.includes('issuer_domain') && contextProvider.issuerDomain) {
+        ctx.issuer_domain = contextProvider.issuerDomain;
+      }
+      if (pulledScopes.includes('nearby_fields') && contextProvider.nearbyFields?.length) {
+        ctx.nearby_fields = contextProvider.nearbyFields;
+      }
+      if (Object.keys(ctx).length > 0) data.ctx = ctx;
+      data.ctx_final = true;
+    }
+
+    return JSON.stringify(data);
+  };
+
+  // Turn 1: strict Need-to-Know minimal payload
+  let parsed = await callDeepSeekJson<FieldChatResponse>({
+    apiKey: effectiveKey,
+    model: settings.model,
+    maxTokens: 260,
+    messages: [
+      { role: 'system', content: FIELD_CHAT_SYSTEM_PROMPT },
+      { role: 'user', content: buildPayload() },
+    ],
+  });
+
+  // Optional Turn 2 (capped at 1): On-Demand context pull ONLY if DeepSeek explicitly requested it
+  let pulledScopes: PullContextScope[] | undefined;
+  const requested = Array.isArray(parsed.need_context)
+    ? (parsed.need_context.filter((s): s is PullContextScope =>
+        ['form_title', 'issuer_domain', 'nearby_fields', 'all_vault_keys'].includes(String(s))
+      ) as PullContextScope[])
+    : [];
+
+  if (requested.length > 0 && !parsed.reply?.trim() && parsed.fill_value == null) {
+    pulledScopes = requested;
+    parsed = await callDeepSeekJson<FieldChatResponse>({
+      apiKey: effectiveKey,
+      model: settings.model,
+      maxTokens: 280,
+      messages: [
+        { role: 'system', content: FIELD_CHAT_SYSTEM_PROMPT },
+        { role: 'user', content: buildPayload(requested) },
+      ],
+    });
+  }
+
+  return {
+    reply: (parsed.reply || (parsed.fill_value ? 'Done — updated your box above!' : 'Here you go!')).trim(),
+    fill_value: parsed.fill_value ?? null,
+    is_ai_generated: parsed.is_ai_generated ?? true,
+    suggested_chips: Array.isArray(parsed.suggested_chips) ? parsed.suggested_chips.slice(0, 3) : undefined,
+    save_entry: parsed.save_entry ?? null,
+    pulledContextScopes: pulledScopes,
   };
 }
 
@@ -120,9 +349,7 @@ export interface ResolvedFieldInput {
 }
 
 /**
- * Resolves a user's natural-language instruction for a specific form field
- * (e.g. "whatever the postal code for gwagwalada, nigeria is" -> "902101")
- * using DeepSeek without exposing raw vault PII.
+ * Backwards-compatible wrapper around chatWithFormFillaField.
  */
 export async function resolveUserFieldInput(
   field: ScrapedField,
@@ -130,50 +357,22 @@ export async function resolveUserFieldInput(
   vault: VaultEntry[],
   settings: AppSettings
 ): Promise<ResolvedFieldInput> {
-  const effectiveKey = getEffectiveApiKey(settings);
-  if (!effectiveKey) {
-    return { resolved_value: userInstruction, is_ai_generated: false };
-  }
-
-  const maskedVault = buildMaskedVaultSchema(vault);
-  const systemPrompt = [
-    'You are FormBuddy, a helpful form-filling co-pilot.',
-    'The user typed a natural-language instruction or rough answer for a specific form field.',
-    'Resolve their request into ONLY the exact, clean value that belongs inside that form box.',
-    'Examples:',
-    '- Field "Postal Code", user says "whatever the postal code for gwagwalada, nigeria is" -> {"resolved_value": "902101", "is_ai_generated": true, "note": "Filled 902101 for Gwagwalada, Abuja (double-check yellow box)."}',
-    '- Field "Country (2-digit abbreviation)", user says "code for nigeria" -> {"resolved_value": "NG", "is_ai_generated": true}',
-    '- Field "Organization", user says "use my university" -> {"resolved_value": "{{UNIVERSITY}}", "is_ai_generated": false}',
-    '- For essay/textarea prompts, polish the user\'s rough thoughts into a concise, warm 2-sentence answer.',
-    'Respect field constraints like maxLength or select options when provided.',
-    'Return ONLY a valid JSON object: {"resolved_value": string, "is_ai_generated": boolean, "note"?: string}',
-  ].join('\n');
-
-  const userPayload = JSON.stringify({
-    field: {
-      label: field.label,
-      type: field.type,
-      tagName: field.tagName,
-      maxLength: field.maxLength,
-      options: field.options,
-      autocomplete: field.autocomplete,
-    },
-    available_vault_tokens: maskedVault,
-    user_input: userInstruction,
+  const res = await chatWithFormFillaField({
+    field,
+    userMessage: userInstruction,
+    fieldHistory: [],
+    currentFieldStatus: 'empty',
+    vault,
+    settings,
   });
-
-  const parsed = await callDeepSeekJson<ResolvedFieldInput>({
-    apiKey: effectiveKey,
-    model: settings.model,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPayload },
-    ],
-  });
-
+  const val = Array.isArray(res.fill_value)
+    ? res.fill_value.join(', ')
+    : typeof res.fill_value === 'string'
+      ? res.fill_value
+      : userInstruction;
   return {
-    resolved_value: (parsed.resolved_value || userInstruction).trim(),
-    is_ai_generated: parsed.is_ai_generated ?? true,
-    note: parsed.note,
+    resolved_value: val.trim(),
+    is_ai_generated: res.is_ai_generated ?? true,
+    note: res.reply,
   };
 }

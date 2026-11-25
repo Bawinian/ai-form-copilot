@@ -34,6 +34,8 @@ export interface ScrapedField {
   currentValue: string;
   options?: string[];
   selectOptions?: Array<{ value: string; label: string }>;
+  groupName?: string;
+  groupChoices?: Array<{ selector: string; value: string; label: string; checked: boolean }>;
   checked?: boolean;
 }
 
@@ -42,6 +44,7 @@ export interface VaultEntry {
   label: string;
   category: 'personal' | 'academic' | 'professional' | 'custom';
   value: string;
+  updatedAt?: number;
 }
 
 export interface HydratedFieldMapping extends FieldMapping {

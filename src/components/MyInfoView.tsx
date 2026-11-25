@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, MessageCirclePlus, Plus, Trash2, X } from 'lucide-react';
+import { Check, Copy, Lock, MessageCirclePlus, Plus, Trash2, X } from 'lucide-react';
 import type { VaultEntry } from '../types/copilot';
 
 interface MyInfoViewProps {
@@ -26,6 +26,40 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
   const [newLabel, setNewLabel] = useState('');
   const [newValue, setNewValue] = useState('');
   const [newCategory, setNewCategory] = useState<VaultEntry['category']>('personal');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const handleCopyValue = async (key: string, value: string) => {
+    let copied = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      } catch {
+        // Fall through to execCommand fallback
+      }
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch {
+        // Ignore
+      }
+    }
+    if (copied) {
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1500);
+    }
+  };
 
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,27 +161,41 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
         return (
           <section key={section.id} className="info-section-card">
             <h3>{section.title}</h3>
-            {items.map((entry) => (
-              <div key={entry.key} className="info-row">
-                <div className="info-row-head">
-                  <span>{entry.label}</span>
-                  <button
-                    type="button"
-                    className="mini-icon-btn"
-                    aria-label={`Remove ${entry.label}`}
-                    onClick={() => onDelete(entry.key)}
-                  >
-                    <Trash2 size={14} />
-                  </button>
+            {items.map((entry) => {
+              const isCopied = copiedKey === entry.key;
+              return (
+                <div key={entry.key} className="info-row">
+                  <div className="info-row-head">
+                    <span>{entry.label}</span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <button
+                        type="button"
+                        className={`info-copy-btn ${isCopied ? 'copied' : ''}`}
+                        aria-label={`Copy ${entry.label}`}
+                        onClick={() => void handleCopyValue(entry.key, entry.value)}
+                      >
+                        {isCopied ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label={`Remove ${entry.label}`}
+                        onClick={() => onDelete(entry.key)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    className="info-inline-input"
+                    value={entry.value}
+                    onChange={(e) => onUpsert({ ...entry, value: e.target.value })}
+                  />
                 </div>
-                <input
-                  type="text"
-                  className="info-inline-input"
-                  value={entry.value}
-                  onChange={(e) => onUpsert({ ...entry, value: e.target.value })}
-                />
-              </div>
-            ))}
+              );
+            })}
           </section>
         );
       })}

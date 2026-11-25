@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { getAiUsageStats } from '../services/deepseekClient';
 import { HAS_BUILTIN_AI_KEY } from '../services/vault';
 import type { AppSettings } from '../types/copilot';
 
@@ -11,6 +12,9 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange, onWipeAll }) => {
   const usingCustomKey = (settings.apiKey || '').trim().length > 0;
+  const stats = getAiUsageStats();
+  const cacheRate =
+    stats.promptTokens > 0 ? Math.round((stats.cacheHitTokens / stats.promptTokens) * 100) : 0;
 
   return (
     <div className="page-scroll">
@@ -74,6 +78,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange, 
             <option value="deepseek-reasoner">Deep Thinking (DeepSeek Reasoner)</option>
           </select>
         </div>
+
+        {stats.calls > 0 && (
+          <div
+            style={{
+              padding: '8px 10px',
+              borderRadius: 10,
+              background: '#f8fafc',
+              border: '1px solid rgba(15, 23, 42, 0.08)',
+              fontSize: '0.75rem',
+              color: '#475569',
+              lineHeight: 1.45,
+            }}
+          >
+            <strong style={{ color: '#0f172a' }}>AI Token Efficiency:</strong> {stats.calls} calls •{' '}
+            {stats.promptTokens + stats.completionTokens} total tokens •{' '}
+            <strong style={{ color: '#059669' }}>{cacheRate}% cached</strong>
+          </div>
+        )}
       </section>
 
       <section className="info-section-card">

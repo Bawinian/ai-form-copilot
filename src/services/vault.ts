@@ -63,22 +63,138 @@ export function saveVault(entries: VaultEntry[]): void {
   localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(entries));
 }
 
-export function upsertVaultEntry(entry: VaultEntry): VaultEntry[] {
-  const normalizedKey = entry.key
+export function normalizeVaultKey(raw: string): string {
+  return raw
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '_')
     .replace(/^_|_$/g, '');
+}
+
+export interface VaultOverwriteConflict {
+  existingKey: string;
+  existingLabel: string;
+  existingValue: string; // Strictly local on-device — NEVER sent to AI
+  datedKey: string;
+  datedLabel: string;
+  newValue: string;
+}
+
+export interface SafeVaultSaveResult {
+  vault: VaultEntry[];
+  savedEntry: VaultEntry;
+  conflict?: VaultOverwriteConflict;
+}
+
+export function upsertVaultEntry(entry: VaultEntry): VaultEntry[] {
+  const normalizedKey = normalizeVaultKey(entry.key || entry.label);
 
   const current = loadVault();
   const idx = current.findIndex((item) => item.key === normalizedKey);
-  const nextEntry: VaultEntry = { ...entry, key: normalizedKey };
+  const nextEntry: VaultEntry = { ...entry, key: normalizedKey, updatedAt: Date.now() };
 
   const updated =
     idx >= 0
       ? current.map((item, i) => (i === idx ? nextEntry : item))
       : [...current, nextEntry];
 
+  saveVault(updated);
+  return updated;
+}
+
+/**
+ * Zero-exposure safe auto-save:
+ * - If the key is new (or has the same value), saves under its clean semantic key.
+ * - If the key already exists with a DIFFERENT value, preserves the original untouched,
+ *   saves the new value under a date-tagged key (e.g. KEY_2026_11_25), and returns a
+ *   conflict payload so the UI can flag & let the user Keep Both or Replace Original.
+ */
+export function safeSaveVaultEntry(entry: VaultEntry): SafeVaultSaveResult {
+  const normalizedKey = normalizeVaultKey(entry.key || entry.label) || `INFO_${Date.now()}`;
+  const cleanValue = entry.value.trim();
+  const current = loadVault();
+
+  const existing = current.find(
+    (item) =>
+      item.key === normalizedKey ||
+      item.label.trim().toLowerCase() === entry.label.trim().toLowerCase()
+  );
+
+  // New entry or exact same value -> save cleanly with zero conflict
+  if (!existing || existing.value.trim().toLowerCase() === cleanValue.toLowerCase()) {
+    const nextEntry: VaultEntry = {
+      ...entry,
+      key: existing?.key || normalizedKey,
+      value: cleanValue,
+      updatedAt: Date.now(),
+    };
+    const updated = existing
+      ? current.map((item) => (item.key === existing.key ? nextEntry : item))
+      : [...current, nextEntry];
+    saveVault(updated);
+    return { vault: updated, savedEntry: nextEntry };
+  }
+
+  // Conflict! Save incoming value under a date-tagged key so nothing is silently overwritten
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const dateTag = `${yyyy}_${mm}_${dd}`;
+  const prettyDate = now.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  let datedKey = `${existing.key}_${dateTag}`;
+  let suffix = 2;
+  while (current.some((item) => item.key === datedKey)) {
+    datedKey = `${existing.key}_${dateTag}_${suffix}`;
+    suffix++;
+  }
+
+  const datedLabel = `${existing.label} (${prettyDate})`;
+  const datedEntry: VaultEntry = {
+    key: datedKey,
+    label: datedLabel,
+    category: entry.category || existing.category,
+    value: cleanValue,
+    updatedAt: Date.now(),
+  };
+
+  const updated = [...current, datedEntry];
+  saveVault(updated);
+
+  return {
+    vault: updated,
+    savedEntry: datedEntry,
+    conflict: {
+      existingKey: existing.key,
+      existingLabel: existing.label,
+      existingValue: existing.value,
+      datedKey,
+      datedLabel,
+      newValue: cleanValue,
+    },
+  };
+}
+
+/**
+ * Resolves an overwrite conflict by replacing the original entry's value with the new one
+ * and removing the temporary date-tagged duplicate.
+ */
+export function resolveVaultConflictReplace(
+  existingKey: string,
+  datedKey: string,
+  newValue: string
+): VaultEntry[] {
+  const current = loadVault();
+  const updated = current
+    .filter((item) => item.key !== datedKey)
+    .map((item) =>
+      item.key === existingKey ? { ...item, value: newValue, updatedAt: Date.now() } : item
+    );
   saveVault(updated);
   return updated;
 }

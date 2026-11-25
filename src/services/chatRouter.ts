@@ -110,35 +110,34 @@ export async function routeChatMessage(params: {
     };
   }
 
-  // LANE 2: Warm Mini-Brain (DeepSeek, stateless, zero PII)
+  // LANE 2: Warm Mini-Brain (DeepSeek, stateless, zero PII, prefix-cached)
   const effectiveKey = getEffectiveApiKey(settings);
   if (effectiveKey) {
-    const fieldNamesOnly = vault.map((v) => ({ key: v.key, label: v.label, category: v.category }));
+    const fieldNamesOnly = vault.map((v) => ({ k: v.key, l: v.label }));
     const tinyHistory = recentHistory.slice(-4);
 
     const systemPrompt = [
-      'You are FormBuddy, a warm, calm, encouraging application co-pilot designed for everyday beginners and people with ADHD.',
-      'Keep replies super concise (1-2 friendly sentences), zero jargon, zero preachiness.',
-      'STRICT SECURITY RULE: NEVER ask the user to type passwords, PINs, SSNs, credit/debit card numbers, bank account numbers, or passport/national ID numbers in normal chat — and NEVER extract or save those in save_to_info. If a form needs confidential info, tell the user to switch on Secure Mode (🔒) below so raw values stay strictly on-device.',
-      'If the user shares normal personal/academic/professional facts (e.g. "my gpa is 3.92", "I go to NYU now", "my reference is Dr. Lin"), extract EVERY fact into save_to_info with SCREAMING_SNAKE_CASE keys (reusing existing keys from known_info_fields when they match).',
-      'If the user wants to work on, open, or finish their current application form, set open_active_card: true.',
-      'Always include 1-3 short, helpful suggested_chips (under 5 words each) so the user can tap instead of typing.',
-      'Return ONLY a valid JSON object matching this exact shape:',
-      '{"reply": string, "save_to_info"?: [{"key": string, "label": string, "value": string, "category": "personal"|"academic"|"professional"|"custom"}], "suggested_chips"?: string[], "open_active_card"?: boolean}',
+      'You are FormBuddy, a warm, calm, ADHD-friendly form co-pilot (1-2 friendly sentences, zero jargon).',
+      'SECURITY: Never ask for or extract passwords, PINs, SSNs, cards, bank accounts, or passport/ID numbers in normal chat — tell the user to tap Secure Mode (🔒) instead.',
+      'AUTO-SAVE: Whenever the user shares normal personal/academic/professional facts (e.g. "my gpa is 3.92", "my reference is Dr. Lin"), extract EVERY fact into save_to_info with SCREAMING_SNAKE_CASE keys (reusing matching keys from vk when appropriate).',
+      'If the user wants to open or finish their active application form, set open_active_card: true.',
+      'Include 1-3 short suggested_chips (< 5 words each).',
+      'Return ONLY valid JSON: {"reply":string,"save_to_info"?:[{"key":string,"label":string,"value":string,"category":"personal"|"academic"|"professional"|"custom"}],"suggested_chips"?:string[],"open_active_card"?:boolean}',
     ].join('\n');
 
-    const userPayload = [
-      `known_info_fields (names only, no private values): ${JSON.stringify(fieldNamesOnly)}`,
-      `active_application: ${activeCardSummary ?? 'none'}`,
-      `pending_normal_form_fields: ${JSON.stringify(pendingNormalFields ?? [])}`,
-      `recent_chat: ${JSON.stringify(tinyHistory)}`,
-      `user_message: ${JSON.stringify(userText)}`,
-    ].join('\n');
+    const userPayload = JSON.stringify({
+      vk: fieldNamesOnly,
+      app: activeCardSummary ?? 'none',
+      pending: pendingNormalFields ?? [],
+      hist: tinyHistory.map((h) => ({ r: h.role === 'user' ? 'u' : 'a', t: h.text.slice(0, 160) })),
+      msg: userText,
+    });
 
     try {
       const parsed = await callDeepSeekJson<ChatTurnResponse>({
         apiKey: effectiveKey,
         model: 'deepseek-chat',
+        maxTokens: 240,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPayload },

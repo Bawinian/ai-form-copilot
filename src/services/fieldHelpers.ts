@@ -83,6 +83,53 @@ export function formatValueForField(value: string, field?: ScrapedField): string
   return trimmed;
 }
 
+/**
+ * Local $0 fuzzy option resolver for <select> dropdowns (including huge 250-country lists)
+ * and radio/checkbox choice groups. Matches exact value, exact label, ISO2 country/state code,
+ * or best substring match.
+ */
+export function resolveOptionValue(
+  rawValue: string,
+  options?: Array<{ value: string; label: string }>
+): string {
+  const trimmed = rawValue.trim();
+  if (!trimmed || !options || options.length === 0) return trimmed;
+  const lower = trimmed.toLowerCase();
+
+  // 1. Exact value or label match
+  const exact = options.find(
+    (o) => o.value.trim().toLowerCase() === lower || o.label.trim().toLowerCase() === lower
+  );
+  if (exact) return exact.value;
+
+  // 2. Country / US State ISO2 alias match (both directions)
+  const isoCountry = COUNTRY_NAME_TO_ISO2[lower]?.toLowerCase();
+  const isoState = US_STATE_TO_CODE[lower]?.toLowerCase();
+  if (isoCountry || isoState) {
+    const code = isoCountry || isoState!;
+    const byCode = options.find(
+      (o) => o.value.trim().toLowerCase() === code || o.label.trim().toLowerCase() === code
+    );
+    if (byCode) return byCode.value;
+  }
+
+  // 3. Starts-with or contains match (ignoring placeholder options like "Select...")
+  const realOptions = options.filter(
+    (o) => o.value.trim() !== '' && !/^(select|choose|--|please)/i.test(o.label.trim())
+  );
+  const startsWith = realOptions.find(
+    (o) => o.label.trim().toLowerCase().startsWith(lower) || lower.startsWith(o.label.trim().toLowerCase())
+  );
+  if (startsWith) return startsWith.value;
+
+  const contains = realOptions.find(
+    (o) => o.label.trim().toLowerCase().includes(lower) || lower.includes(o.label.trim().toLowerCase())
+  );
+  if (contains) return contains.value;
+
+  return trimmed;
+}
+
 export interface FieldGuidance {
   explanation: string;
   example: string;
@@ -163,17 +210,31 @@ export function getFieldGuidance(field: ScrapedField): FieldGuidance {
     };
   }
 
+  if (field.type === 'radio_group' && field.options && field.options.length > 0) {
+    return {
+      explanation: 'Pick one option below — or ask FormFilla to suggest the best answer.',
+      example: field.options.slice(0, 3).join(' / '),
+    };
+  }
+
+  if (field.type === 'checkbox_group' && field.options && field.options.length > 0) {
+    return {
+      explanation: 'Select one or more options that apply.',
+      example: field.options.slice(0, 3).join(', '),
+    };
+  }
+
   if (field.tagName === 'select' && field.options && field.options.length > 0) {
     const sample = field.options.filter((o) => !/^select|^choose/i.test(o)).slice(0, 3);
     return {
-      explanation: 'Pick one of the dropdown options below (or type it in).',
+      explanation: 'Pick one of the dropdown options below (or ask FormFilla).',
       example: sample.length > 0 ? sample.join(', ') : field.options[0],
     };
   }
 
   if (field.tagName === 'textarea') {
     return {
-      explanation: 'A short 2–3 sentence answer in your own words — or let FormBuddy draft a starting version.',
+      explanation: 'A short 2–3 sentence answer in your own words — or let FormFilla draft one for you.',
       example: 'Share your motivation, relevant experience, or goals.',
     };
   }
@@ -186,7 +247,7 @@ export function getFieldGuidance(field: ScrapedField): FieldGuidance {
   }
 
   return {
-    explanation: `Enter your ${field.label.toLowerCase()} — toggle "Save" below so you never have to type it again.`,
+    explanation: `Enter your ${field.label.toLowerCase()} — or ask FormFilla below for help.`,
     example: `Your ${field.label.toLowerCase()}`,
   };
 }

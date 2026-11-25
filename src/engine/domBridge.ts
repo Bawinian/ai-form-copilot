@@ -1,3 +1,4 @@
+import { resolveOptionValue } from '../services/fieldHelpers';
 import type { HydratedFieldMapping, ScrapedField } from '../types/copilot';
 
 function cleanLabelText(raw: string): string {
@@ -12,6 +13,108 @@ function readLabelTextWithoutBadges(labelEl: Element | null): string {
   const clone = labelEl.cloneNode(true) as Element;
   clone.querySelectorAll('[data-copilot-badge]').forEach((b) => b.remove());
   return cleanLabelText(clone.textContent || '');
+}
+
+function getChoiceText(el: HTMLElement, root: ParentNode): string {
+  const id = el.getAttribute('id');
+  if (id) {
+    const explicitText = readLabelTextWithoutBadges(
+      root.querySelector(`label[for="${CSS.escape(id)}"]`)
+    );
+    if (explicitText) return explicitText;
+  }
+
+  const wrappingText = readLabelTextWithoutBadges(el.closest('label'));
+  if (wrappingText) return wrappingText;
+
+  // Classic HTML forms/quizzes often put option text as the immediate text/span sibling right after <input type="radio">
+  let sib: ChildNode | null = el.nextSibling;
+  while (sib) {
+    if (sib.nodeType === 3) {
+      const txt = cleanLabelText(sib.textContent || '');
+      if (txt) return txt;
+    } else if (sib.nodeType === 1) {
+      const sibEl = sib as HTMLElement;
+      const tag = sibEl.tagName.toUpperCase();
+      if (tag === 'INPUT' || tag === 'BR' || tag === 'DIV' || tag === 'P') break;
+      const txt = readLabelTextWithoutBadges(sibEl);
+      if (txt) return txt;
+    }
+    sib = sib.nextSibling;
+  }
+
+  const ariaLabel = el.getAttribute('aria-label');
+  if (ariaLabel?.trim()) return cleanLabelText(ariaLabel);
+
+  return cleanLabelText((el as HTMLInputElement).value || el.getAttribute('name') || 'Option');
+}
+
+function getGroupQuestionLabel(els: HTMLInputElement[], root: ParentNode, groupName: string): string {
+  const first = els[0];
+  const fieldset = first.closest('fieldset');
+  const legend = fieldset?.querySelector('legend');
+  if (legend) {
+    const txt = readLabelTextWithoutBadges(legend);
+    if (txt) return txt;
+  }
+
+  // Look for a question container (e.g., quiz div/tr/section) and grab its heading/prompt element
+  const row = first.closest('tr');
+  if (row) {
+    const firstCell = row.querySelector('th, td');
+    if (firstCell && !firstCell.contains(first)) {
+      const txt = readLabelTextWithoutBadges(firstCell);
+      if (txt) return txt;
+    }
+  }
+
+  const container = first.closest('div, section, li, article, p');
+  if (container) {
+    const promptEl = container.querySelector(
+      'h1, h2, h3, h4, h5, p, legend, strong, [class*="question"], [class*="prompt"], [class*="title"], [class*="label"]'
+    );
+    if (promptEl && !promptEl.contains(first)) {
+      const txt = readLabelTextWithoutBadges(promptEl);
+      if (txt && txt.length >= 3 && txt.length <= 240) return txt;
+    }
+
+    // Check immediate previous sibling element of container or first radio's wrapper
+    const prevEl = container.previousElementSibling;
+    if (prevEl && /^H[1-6]|P|LABEL|LEGEND|STRONG|DIV$/i.test(prevEl.tagName)) {
+      const txt = readLabelTextWithoutBadges(prevEl);
+      if (txt && txt.length >= 3 && txt.length <= 220 && !prevEl.querySelector('input, select, textarea')) {
+        return txt;
+      }
+    }
+  }
+
+  const prevInputSibling = first.previousElementSibling;
+  if (prevInputSibling && /^H[1-6]|P|LABEL|STRONG|SPAN$/i.test(prevInputSibling.tagName)) {
+    const txt = readLabelTextWithoutBadges(prevInputSibling);
+    if (txt && txt.length >= 3 && txt.length <= 200) return txt;
+  }
+
+  // Check aria-labelledby on parent radiogroup
+  const radioGroup = first.closest('[role="radiogroup"], [role="group"]');
+  const labelledBy = radioGroup?.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const lbl = readLabelTextWithoutBadges(root.querySelector(`#${CSS.escape(labelledBy.split(/\s+/)[0])}`));
+    if (lbl) return lbl;
+  }
+  const groupAria = radioGroup?.getAttribute('aria-label');
+  if (groupAria?.trim()) return cleanLabelText(groupAria);
+
+  // Quiz pages (like W3Schools) often place the question <p id="qtext"> or <h3> immediately before <form>
+  const formEl = first.closest('form');
+  const beforeForm = formEl?.previousElementSibling;
+  if (beforeForm && /^H[1-6]|P|DIV|LEGEND|STRONG$/i.test(beforeForm.tagName)) {
+    const txt = readLabelTextWithoutBadges(beforeForm);
+    if (txt && txt.length >= 6 && txt.length <= 240 && !beforeForm.querySelector('input, select, textarea')) {
+      return txt;
+    }
+  }
+
+  return cleanLabelText(groupName.replace(/[_-]+/g, ' ')) || 'Choose an option';
 }
 
 function getFieldLabel(el: HTMLElement, root: ParentNode): string {
@@ -34,6 +137,14 @@ function getFieldLabel(el: HTMLElement, root: ParentNode): string {
   const wrappingText = readLabelTextWithoutBadges(el.closest('label'));
   if (wrappingText) return wrappingText;
 
+  // Table-based forms (e.g. <tr><td>Label</td><td><input></td></tr>)
+  const cell = el.closest('td');
+  const prevCell = cell?.previousElementSibling;
+  if (prevCell && (prevCell.tagName === 'TD' || prevCell.tagName === 'TH')) {
+    const cellText = readLabelTextWithoutBadges(prevCell);
+    if (cellText && cellText.length <= 120) return cellText;
+  }
+
   const ariaLabel = el.getAttribute('aria-label');
   if (ariaLabel?.trim()) return cleanLabelText(ariaLabel);
 
@@ -43,29 +154,140 @@ function getFieldLabel(el: HTMLElement, root: ParentNode): string {
   return cleanLabelText(el.getAttribute('name') || id || 'Unnamed Field');
 }
 
-function buildUniqueSelector(el: HTMLElement, index: number): string {
+function buildUniqueSelector(el: HTMLElement, index: number, forceIdx = false): string {
   const id = el.getAttribute('id');
   if (id) return `#${CSS.escape(id)}`;
 
   const name = el.getAttribute('name');
-  if (name) return `${el.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`;
+  const tag = el.tagName.toLowerCase();
+  if (name && !forceIdx) {
+    const val = (el as HTMLInputElement).value;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if ((type === 'radio' || type === 'checkbox') && val) {
+      return `${tag}[name="${CSS.escape(name)}"][value="${CSS.escape(val)}"]`;
+    }
+    return `${tag}[name="${CSS.escape(name)}"]`;
+  }
 
-  return `${el.tagName.toLowerCase()}[data-copilot-idx="${index}"]`;
+  el.setAttribute('data-copilot-idx', String(index));
+  return `${tag}[data-copilot-idx="${index}"]`;
+}
+
+/**
+ * Extracts minimal, sanitized page title/heading for on-demand `need_context` pulls only.
+ */
+export function extractPageTitleHint(root: ParentNode): string {
+  const rootEl = root as HTMLElement;
+  const doc = rootEl.ownerDocument ?? document;
+  const h1 = readLabelTextWithoutBadges(root.querySelector('h1, h2, legend'));
+  const title = cleanLabelText(doc.title || '');
+  return (h1 || title).slice(0, 120);
 }
 
 export function scrapeFormFields(root: ParentNode): ScrapedField[] {
-  const elements = Array.from(
+  const rootEl = root as HTMLElement;
+  const rootVisible =
+    typeof rootEl.getBoundingClientRect === 'function' && rootEl.getBoundingClientRect().width > 0;
+
+  const rawElements = Array.from(
     root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
       'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="file"]), textarea, select'
     )
   );
 
-  return elements.map((el, index) => {
-    if (!el.getAttribute('id') && !el.getAttribute('name')) {
+  const elements = rawElements.filter((el) => {
+    if (el.disabled) return false;
+    if ('readOnly' in el && el.readOnly) return false;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    // Skip site-wide header/navbar search bars & theme toggles outside the actual form content
+    const inSiteChrome = Boolean(
+      el.closest('nav, header, footer, [role="navigation"], [role="search"], #topnav, #pagetop, .topnav, .w3-bar')
+    );
+    if (inSiteChrome && !el.closest('form[action*="quiz"], form[id*="form"], form[class*="form"]')) {
+      return false;
+    }
+    if (type === 'search' && rawElements.length > 1) return false;
+    if (rootVisible) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return false;
+    }
+    return true;
+  });
+
+  // Pre-count named radio & multi-checkbox groups so we collapse them into single logical questions
+  const namedGroupBuckets = new Map<string, HTMLInputElement[]>();
+  elements.forEach((el) => {
+    if (el.tagName.toLowerCase() !== 'input') return;
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    const name = el.getAttribute('name')?.trim();
+    if (!name) return;
+    if (type === 'radio' || type === 'checkbox') {
+      const key = `${type}::${name}`;
+      const list = namedGroupBuckets.get(key) ?? [];
+      list.push(el as HTMLInputElement);
+      namedGroupBuckets.set(key, list);
+    }
+  });
+
+  const handledGroups = new Set<string>();
+  const fields: ScrapedField[] = [];
+
+  elements.forEach((el, index) => {
+    const tagName = el.tagName.toLowerCase() as 'input' | 'textarea' | 'select';
+    const inputType = tagName === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tagName;
+    const name = el.getAttribute('name')?.trim() || '';
+
+    // Collapse radio groups (always) and multi-checkbox groups (>= 2 sharing name) into ONE logical field
+    if (tagName === 'input' && name && (inputType === 'radio' || inputType === 'checkbox')) {
+      const bucketKey = `${inputType}::${name}`;
+      const members = namedGroupBuckets.get(bucketKey) ?? [];
+      const shouldGroup = inputType === 'radio' ? members.length >= 1 : members.length >= 2;
+
+      if (shouldGroup) {
+        if (handledGroups.has(bucketKey)) return;
+        handledGroups.add(bucketKey);
+
+        const groupChoices = members.map((member, mIdx) => {
+          const sel = buildUniqueSelector(member, index * 100 + mIdx);
+          const choiceLabel = getChoiceText(member, root);
+          const val = member.value && member.value !== 'on' ? member.value : choiceLabel;
+          return {
+            selector: sel,
+            value: val,
+            label: choiceLabel,
+            checked: member.checked,
+          };
+        });
+
+        const checkedValues = groupChoices.filter((c) => c.checked).map((c) => c.value);
+        const selectOptions = groupChoices.map((c) => ({ value: c.value, label: c.label }));
+        const groupLabel = getGroupQuestionLabel(members, root, name);
+
+        fields.push({
+          selector: groupChoices[0].selector,
+          id: members[0].id || '',
+          name,
+          type: inputType === 'radio' ? 'radio_group' : 'checkbox_group',
+          tagName: 'input',
+          label: groupLabel,
+          placeholder: '',
+          required: members.some((m) => m.hasAttribute('required')),
+          currentValue:
+            inputType === 'radio' ? checkedValues[0] || '' : checkedValues.join(', '),
+          options: groupChoices.map((c) => c.label),
+          selectOptions,
+          groupName: name,
+          groupChoices,
+          checked: checkedValues.length > 0,
+        });
+        return;
+      }
+    }
+
+    if (!el.getAttribute('id') && !name) {
       el.setAttribute('data-copilot-idx', String(index));
     }
 
-    const tagName = el.tagName.toLowerCase() as 'input' | 'textarea' | 'select';
     const selectOptions =
       tagName === 'select'
         ? Array.from((el as HTMLSelectElement).options).map((opt) => ({
@@ -76,13 +298,12 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
     const options = selectOptions
       ? selectOptions.map((o) => o.label).filter(Boolean)
       : undefined;
-    const inputType = tagName === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tagName;
     const isCheckable = inputType === 'checkbox' || inputType === 'radio';
 
-    return {
+    fields.push({
       selector: buildUniqueSelector(el, index),
       id: el.id || '',
-      name: el.getAttribute('name') || '',
+      name,
       type: inputType,
       tagName,
       label: getFieldLabel(el, root),
@@ -97,8 +318,10 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       options,
       selectOptions,
       checked: isCheckable ? (el as HTMLInputElement).checked : undefined,
-    };
+    });
   });
+
+  return fields;
 }
 
 /**
@@ -125,6 +348,7 @@ export function injectInputValue(
     const shouldCheck = !/^(false|no|0|off|unchecked)$/i.test(value.trim());
     inputEl.checked = shouldCheck;
     inputEl.dispatchEvent(new view.Event('click', { bubbles: true }));
+    inputEl.dispatchEvent(new view.Event('input', { bubbles: true }));
     inputEl.dispatchEvent(new view.Event('change', { bubbles: true }));
     inputEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
     return;
@@ -133,19 +357,11 @@ export function injectInputValue(
   let finalValue = value;
   if (tag === 'SELECT') {
     const selectEl = element as HTMLSelectElement;
-    const lowerVal = value.trim().toLowerCase();
-    const matchByValue = Array.from(selectEl.options).find(
-      (o) => o.value.trim().toLowerCase() === lowerVal
-    );
-    const matchByText = Array.from(selectEl.options).find(
-      (o) => o.text.trim().toLowerCase() === lowerVal
-    );
-    const matchPartial = Array.from(selectEl.options).find(
-      (o) => o.text.trim().toLowerCase().includes(lowerVal) && o.value.trim().length > 0
-    );
-    if (matchByValue) finalValue = matchByValue.value;
-    else if (matchByText) finalValue = matchByText.value;
-    else if (matchPartial) finalValue = matchPartial.value;
+    const opts = Array.from(selectEl.options).map((o) => ({
+      value: o.value,
+      label: o.text.trim() || o.value,
+    }));
+    finalValue = resolveOptionValue(value, opts);
   }
 
   const proto =
@@ -171,6 +387,77 @@ export function injectInputValue(
   element.style.borderColor = borderColor;
   element.style.backgroundColor = bgTint;
   element.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+}
+
+/**
+ * Group-aware injection helper supporting text, select, single checkbox, radio_group, and checkbox_group.
+ */
+export function injectFieldValue(
+  root: ParentNode,
+  field: ScrapedField,
+  value: string,
+  isAiGenerated: boolean
+): boolean {
+  if (field.type === 'radio_group' && field.groupChoices?.length) {
+    const resolved = resolveOptionValue(value, field.selectOptions);
+    const targetChoice =
+      field.groupChoices.find(
+        (c) =>
+          c.value.trim().toLowerCase() === resolved.trim().toLowerCase() ||
+          c.label.trim().toLowerCase() === resolved.trim().toLowerCase()
+      ) ?? field.groupChoices.find((c) => c.label.trim().toLowerCase().includes(value.trim().toLowerCase()));
+
+    if (!targetChoice) return false;
+    const radioEl = root.querySelector<HTMLInputElement>(targetChoice.selector);
+    if (!radioEl) return false;
+
+    const view = radioEl.ownerDocument?.defaultView ?? window;
+    radioEl.checked = true;
+    radioEl.dispatchEvent(new view.Event('click', { bubbles: true }));
+    radioEl.dispatchEvent(new view.Event('input', { bubbles: true }));
+    radioEl.dispatchEvent(new view.Event('change', { bubbles: true }));
+    radioEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+    return true;
+  }
+
+  if (field.type === 'checkbox_group' && field.groupChoices?.length) {
+    const wantedItems = value
+      .split(/\s*,\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const wantedValues = new Set(
+      wantedItems.map((item) => resolveOptionValue(item, field.selectOptions).toLowerCase())
+    );
+
+    let anyMatched = false;
+    for (const choice of field.groupChoices) {
+      const cbEl = root.querySelector<HTMLInputElement>(choice.selector);
+      if (!cbEl) continue;
+      const shouldCheck =
+        wantedValues.has(choice.value.trim().toLowerCase()) ||
+        wantedValues.has(choice.label.trim().toLowerCase());
+      const view = cbEl.ownerDocument?.defaultView ?? window;
+      if (cbEl.checked !== shouldCheck) {
+        cbEl.checked = shouldCheck;
+        cbEl.dispatchEvent(new view.Event('click', { bubbles: true }));
+        cbEl.dispatchEvent(new view.Event('change', { bubbles: true }));
+      }
+      if (shouldCheck) {
+        cbEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+        anyMatched = true;
+      } else {
+        delete cbEl.dataset.copilotStatus;
+      }
+    }
+    return anyMatched;
+  }
+
+  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+    field.selector
+  );
+  if (!el) return false;
+  injectInputValue(el, value, isAiGenerated);
+  return true;
 }
 
 export function clearInputValue(
@@ -208,9 +495,37 @@ export function clearInputValue(
   delete element.dataset.copilotStatus;
 }
 
-export function applyHydratedMappings(root: ParentNode, mappings: HydratedFieldMapping[]): number {
+export function clearFieldValue(root: ParentNode, field: ScrapedField): void {
+  if ((field.type === 'radio_group' || field.type === 'checkbox_group') && field.groupChoices?.length) {
+    for (const choice of field.groupChoices) {
+      const inputEl = root.querySelector<HTMLInputElement>(choice.selector);
+      if (inputEl) clearInputValue(inputEl);
+    }
+    return;
+  }
+  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+    field.selector
+  );
+  if (el) clearInputValue(el);
+}
+
+export function applyHydratedMappings(
+  root: ParentNode,
+  mappings: HydratedFieldMapping[],
+  fields?: ScrapedField[]
+): number {
   let appliedCount = 0;
+  const fieldBySel = new Map((fields ?? []).map((f) => [f.selector, f]));
+
   for (const mapping of mappings) {
+    const field = fieldBySel.get(mapping.selector);
+    if (field) {
+      if (injectFieldValue(root, field, mapping.hydratedValue, mapping.is_ai_generated)) {
+        appliedCount += 1;
+      }
+      continue;
+    }
+
     const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
       mapping.selector
     );
@@ -244,11 +559,83 @@ export function scrollAndHighlightField(root: ParentNode, selector: string): boo
   el.dataset.copilotPrevBoxShadow = el.style.boxShadow;
   el.dataset.copilotActive = 'true';
 
-  el.style.scrollMarginTop = '56px';
-  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const doc = el.ownerDocument ?? document;
+  const view = doc.defaultView ?? window;
+  if (doc !== document) {
+    const rect = el.getBoundingClientRect();
+    const targetTop = Math.max(0, view.scrollY + rect.top - 72);
+    view.scrollTo({ top: targetTop, behavior: 'smooth' });
+  } else {
+    el.style.scrollMarginTop = '56px';
+    el.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
+  }
   el.style.outline = '2.5px solid #4F46E5';
   el.style.outlineOffset = '2px';
   el.style.boxShadow = '0 0 0 5px rgba(79, 70, 229, 0.22)';
+
+  return true;
+}
+
+/**
+ * Locates the primary submit/next/send button on the form, smoothly scrolls it into clear view,
+ * and spotlights it with a glowing emerald ring so the user can tap it immediately.
+ */
+export function scrollAndHighlightSubmitButton(root: ParentNode): boolean {
+  clearActiveFieldHighlight(root);
+
+  const isVisibleButton = (el: HTMLElement): boolean => {
+    if ((el as HTMLButtonElement).disabled) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  // 1. Explicit submit buttons first
+  const explicitSubmits = Array.from(
+    root.querySelectorAll<HTMLElement>('button[type="submit"], input[type="submit"]')
+  ).filter(isVisibleButton);
+
+  // 2. Semantic submit/next/finish/apply/check buttons inside forms or main content
+  const semanticBtns = Array.from(
+    root.querySelectorAll<HTMLElement>('form button, form input[type="button"], form a[role="button"], button')
+  ).filter((el) => {
+    if (!isVisibleButton(el)) return false;
+    if (el.closest('nav, header, footer, #topnav, #pagetop, .topnav')) return false;
+    const txt = ((el as HTMLInputElement).value || el.textContent || '').trim();
+    return /\b(submit|next|send|continue|finish|apply|check\s*answer|confirm|order|save|complete)\b/i.test(
+      txt
+    );
+  });
+
+  // 3. Fallback: last visible button inside a <form>
+  const formButtons = Array.from(root.querySelectorAll<HTMLElement>('form button')).filter(
+    isVisibleButton
+  );
+
+  const target =
+    explicitSubmits[explicitSubmits.length - 1] ??
+    semanticBtns[semanticBtns.length - 1] ??
+    formButtons[formButtons.length - 1];
+
+  if (!target) return false;
+
+  target.dataset.copilotPrevOutline = target.style.outline;
+  target.dataset.copilotPrevOutlineOffset = target.style.outlineOffset;
+  target.dataset.copilotPrevBoxShadow = target.style.boxShadow;
+  target.dataset.copilotActive = 'true';
+
+  const doc = target.ownerDocument ?? document;
+  const view = doc.defaultView ?? window;
+  if (doc !== document) {
+    const rect = target.getBoundingClientRect();
+    const targetTop = Math.max(0, view.scrollY + rect.top - Math.round(view.innerHeight * 0.42));
+    view.scrollTo({ top: targetTop, behavior: 'smooth' });
+  } else {
+    target.style.scrollMarginTop = '80px';
+    target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+  }
+  target.style.outline = '3px solid #10B981';
+  target.style.outlineOffset = '3px';
+  target.style.boxShadow = '0 0 0 8px rgba(16, 185, 129, 0.28)';
 
   return true;
 }

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Bookmark,
   BookUser,
@@ -23,20 +24,29 @@ import {
   applyBottomClearance,
   applyHydratedMappings,
   clearFieldNumberBadges,
+  clearFieldValue,
   clearInputValue,
   detectLoginWall,
+  extractPageTitleHint,
+  injectFieldValue,
   injectInputValue,
   scrapeFormFields,
   scrollAndHighlightField,
+  scrollAndHighlightSubmitButton,
   syncFieldNumberBadges,
   type FieldBadgeStatus,
   type FocusedFieldActionOptions,
 } from '../engine/domBridge';
-import { resolveUserFieldInput, runLayer2CoPilot } from '../services/aiCopilot';
-import { formatValueForField, getFieldGuidance } from '../services/fieldHelpers';
+import { chatWithFormFillaField, runLayer2CoPilot } from '../services/aiCopilot';
+import { formatValueForField, getFieldGuidance, resolveOptionValue } from '../services/fieldHelpers';
+import { fetchExternalFormHtml } from '../services/formFetcher';
 import { runLayer1Matcher } from '../services/layer1Matcher';
 import { hydrateFieldMappings, hydrateTokenString } from '../services/tokenizer';
-import { getEffectiveApiKey } from '../services/vault';
+import {
+  getEffectiveApiKey,
+  type SafeVaultSaveResult,
+  type VaultOverwriteConflict,
+} from '../services/vault';
 import type {
   AppSettings,
   HydratedFieldMapping,
@@ -53,16 +63,38 @@ export interface WorkspaceFormSnapshot {
   missingFields: ScrapedField[];
 }
 
+interface FieldChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  filledValue?: string;
+  previousValue?: string;
+  suggestedChips?: string[];
+  conflict?: VaultOverwriteConflict;
+  conflictResolved?: 'kept' | 'replaced';
+  peekedOld?: boolean;
+  savedLabel?: string;
+}
+
 interface SubjectCardWorkspaceProps {
   threadId: string;
   domain: string;
   url?: string;
   autoFillOnOpen: boolean;
+  fullScreen: boolean;
+  onFullScreenChange: (next: boolean) => void;
   vault: VaultEntry[];
   settings: AppSettings;
   savedFormValues: Record<string, { value: string; isAi: boolean }>;
   onFormValuesChange: (values: Record<string, { value: string; isAi: boolean }>) => void;
-  onSaveToMyInfo: (key: string, label: string, value: string) => void;
+  onSaveToMyInfo: (
+    key: string,
+    label: string,
+    value: string,
+    category?: VaultEntry['category']
+  ) => SafeVaultSaveResult;
+  onResolveVaultConflict: (existingKey: string, datedKey: string, newValue: string) => void;
+  onOpenMyInfo: () => void;
   onProgressChange: (filledCount: number, totalCount: number) => void;
   onSnapshotChange: (snapshot: WorkspaceFormSnapshot) => void;
   onLoginWallDetected: (domain: string) => void;
@@ -73,10 +105,33 @@ function getElementSelector(el: HTMLElement): string | null {
   const id = el.getAttribute('id');
   if (id) return `#${CSS.escape(id)}`;
   const name = el.getAttribute('name');
-  if (name) return `${el.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`;
+  const tag = el.tagName.toLowerCase();
+  if (name) {
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const val = (el as HTMLInputElement).value;
+    if ((type === 'radio' || type === 'checkbox') && val) {
+      return `${tag}[name="${CSS.escape(name)}"][value="${CSS.escape(val)}"]`;
+    }
+    return `${tag}[name="${CSS.escape(name)}"]`;
+  }
   const idx = el.getAttribute('data-copilot-idx');
-  if (idx) return `${el.tagName.toLowerCase()}[data-copilot-idx="${idx}"]`;
+  if (idx) return `${tag}[data-copilot-idx="${idx}"]`;
   return null;
+}
+
+function findFieldForElement(el: HTMLElement, fields: ScrapedField[]): ScrapedField | undefined {
+  const sel = getElementSelector(el);
+  if (sel) {
+    const exact = fields.find((f) => f.selector === sel);
+    if (exact) return exact;
+    const inGroup = fields.find((f) => f.groupChoices?.some((c) => c.selector === sel));
+    if (inGroup) return inGroup;
+  }
+  const name = el.getAttribute('name')?.trim();
+  if (name) {
+    return fields.find((f) => f.groupName === name);
+  }
+  return undefined;
 }
 
 function looksLikeFillNowCommand(text: string): boolean {
@@ -90,11 +145,15 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   domain,
   url,
   autoFillOnOpen,
+  fullScreen,
+  onFullScreenChange,
   vault,
   settings,
   savedFormValues,
   onFormValuesChange,
   onSaveToMyInfo,
+  onResolveVaultConflict,
+  onOpenMyInfo,
   onProgressChange,
   onSnapshotChange,
   onLoginWallDetected,
@@ -103,9 +162,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const isLiveUrl = Boolean(url);
   const formRef = useRef<HTMLFormElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const currentLiveUrlRef = useRef<string>(url || '');
   const swipeStartRef = useRef<{ x: number; y: number; locked?: 'h' | 'v' } | null>(null);
   const bubbleStripRef = useRef<HTMLDivElement | null>(null);
   const bubbleBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const fieldChatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [activePane, setActivePane] = useState<'form' | 'assistant'>('form');
   const [dragOffsetX, setDragOffsetX] = useState(0);
@@ -116,7 +177,8 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const [isLoadingPage, setIsLoadingPage] = useState(isLiveUrl);
   const [isAiScanning, setIsAiScanning] = useState(false);
   const [isAskingAi, setIsAskingAi] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const expanded = fullScreen;
+  const [pageZoom, setPageZoom] = useState<1 | 0.75 | 0.5>(1);
 
   const [hasAttemptedFill, setHasAttemptedFill] = useState(false);
   const [bubbleDismissed, setBubbleDismissed] = useState(false);
@@ -127,12 +189,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const [appliedMappings, setAppliedMappings] = useState<HydratedFieldMapping[]>([]);
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [focusedSelector, setFocusedSelector] = useState<string | null>(null);
+  const [fieldChats, setFieldChats] = useState<Record<string, FieldChatMessage[]>>({});
 
   const [askText, setAskText] = useState('');
   const [saveToMyInfo, setSaveToMyInfo] = useState(true);
   const [showMoreTools, setShowMoreTools] = useState(false);
-  const [showInfoPicker, setShowInfoPicker] = useState(false);
-  const [infoSearch, setInfoSearch] = useState('');
 
   const isApplyingRef = useRef(false);
   const lastBatchSelectorsRef = useRef<string[]>([]);
@@ -354,7 +415,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       setFieldNavDir(idx < prevIdx ? 'prev' : 'next');
       setActiveIdx(clamped);
       activeIdxRef.current = clamped;
-      setShowInfoPicker(false);
 
       const root = getFormRoot();
       if (root) {
@@ -385,22 +445,20 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       isApplyingRef.current = true;
       try {
         for (const [selector, entry] of Object.entries(savedFormValues)) {
-          const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-            selector
-          );
-          if (el && entry.value.trim()) {
-            injectInputValue(el, entry.value, entry.isAi);
-            const meta = scraped.find((f) => f.selector === selector);
-            restored.push({
-              selector,
-              value: entry.value,
-              tokenizedValue: entry.value,
-              hydratedValue: entry.value,
-              confidence: 1,
-              is_ai_generated: entry.isAi,
-              source: entry.isAi ? 'layer2_ai' : 'layer1_vault',
-              label: meta?.label || selector,
-            });
+          const meta = scraped.find((f) => f.selector === selector);
+          if (meta && entry.value.trim()) {
+            if (injectFieldValue(root, meta, entry.value, entry.isAi)) {
+              restored.push({
+                selector,
+                value: entry.value,
+                tokenizedValue: entry.value,
+                hydratedValue: entry.value,
+                confidence: 1,
+                is_ai_generated: entry.isAi,
+                source: entry.isAi ? 'layer2_ai' : 'layer1_vault',
+                label: meta.label,
+              });
+            }
           }
         }
       } finally {
@@ -420,34 +478,46 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     [savedFormValues, emitSnapshot, refreshBadges]
   );
 
-  // Sync manual typing done directly inside the webpage back into React state so the Mirrored Control stays 2-way synced!
+  // Sync manual typing/clicking done directly inside the webpage back into React state (2-way sync!)
   const syncManualInputFromDom = useCallback(
     (target: EventTarget | null, root: ParentNode) => {
       if (isApplyingRef.current || !target) return;
       const el = target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
       if (typeof el.getAttribute !== 'function') return;
-      const selector = getElementSelector(el);
-      if (!selector) return;
 
-      const meta = allFieldsRef.current.find((f) => f.selector === selector);
+      const meta = findFieldForElement(el, allFieldsRef.current);
       if (!meta) return;
 
-      const isCheckable =
-        el.tagName.toUpperCase() === 'INPUT' &&
-        ['checkbox', 'radio'].includes((el as HTMLInputElement).type.toLowerCase());
-      const val = isCheckable
-        ? (el as HTMLInputElement).checked
-          ? el.value || 'true'
-          : ''
-        : el.value;
+      let val = '';
+      if (meta.type === 'radio_group' && meta.groupChoices?.length) {
+        const checkedChoice = meta.groupChoices.find((c) => {
+          const node = root.querySelector<HTMLInputElement>(c.selector);
+          return Boolean(node?.checked);
+        });
+        val = checkedChoice ? checkedChoice.label : '';
+      } else if (meta.type === 'checkbox_group' && meta.groupChoices?.length) {
+        const checkedLabels = meta.groupChoices
+          .filter((c) => Boolean(root.querySelector<HTMLInputElement>(c.selector)?.checked))
+          .map((c) => c.label);
+        val = checkedLabels.join(', ');
+      } else {
+        const isCheckable =
+          el.tagName.toUpperCase() === 'INPUT' &&
+          ['checkbox', 'radio'].includes((el as HTMLInputElement).type.toLowerCase());
+        val = isCheckable
+          ? (el as HTMLInputElement).checked
+            ? el.value || 'true'
+            : ''
+          : el.value;
+      }
 
       setAppliedMappings((prev) => {
-        const filtered = prev.filter((m) => m.selector !== selector);
+        const filtered = prev.filter((m) => m.selector !== meta.selector);
         const next = val.trim()
           ? [
               ...filtered,
               {
-                selector,
+                selector: meta.selector,
                 value: val,
                 tokenizedValue: val,
                 hydratedValue: val,
@@ -504,7 +574,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
           if (!existingMap.has(item.selector)) newlyFilledSelectors.push(item.selector);
           existingMap.set(item.selector, item);
         }
-        applyHydratedMappings(root, hydrated1);
+        applyHydratedMappings(root, hydrated1, scraped);
       } finally {
         isApplyingRef.current = false;
       }
@@ -517,16 +587,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       const filledSet = new Set(currentMerged.map((m) => m.selector));
       const unmatched = scraped.filter((f) => !filledSet.has(f.selector));
 
-      // Layer 2 Batch DeepSeek Triage (zero PII)
+      // Layer 2 Batch DeepSeek Triage (zero PII, prefix-cached, quiz/choice & essay smart fill)
       if (unmatched.length > 0 && getEffectiveApiKey(settings)) {
         setIsAiScanning(true);
         try {
-          const result = await runLayer2CoPilot(
-            unmatched,
-            vault,
-            settings,
-            'Map any field that matches an available_vault_tokens placeholder (set is_ai_generated: false). Draft concise answers ONLY for open-ended textarea prompts (set is_ai_generated: true). Omit fields that require unknown personal info.'
-          );
+          const result = await runLayer2CoPilot(unmatched, vault, settings);
           const rawMappings = result.response.field_mappings ?? [];
           const hydrated2 = hydrateFieldMappings(rawMappings, vault, unmatched, 'layer2').filter(
             (m) => m.hydratedValue.trim().length > 0 && !/\{\{[A-Z0-9_]+\}\}/.test(m.hydratedValue)
@@ -535,7 +600,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
           if (hydrated2.length > 0) {
             isApplyingRef.current = true;
             try {
-              applyHydratedMappings(root, hydrated2);
+              applyHydratedMappings(root, hydrated2, scraped);
             } finally {
               isApplyingRef.current = false;
             }
@@ -621,7 +686,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     void triggerFillFormNow(root);
   }, [autoFillOnOpen, isLoadingPage, getFormRoot, triggerFillFormNow]);
 
-  // Fetch external form HTML through the dev proxy
+  // Fetch external form HTML (native CapacitorHttp on Android APK, Vite dev proxy in browser)
   useEffect(() => {
     if (!isLiveUrl || !url) return;
     let cancelled = false;
@@ -630,11 +695,12 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     setProxyHtml(null);
     autoFillConsumedRef.current = false;
 
-    fetch(`/api/form-proxy?url=${encodeURIComponent(url)}`)
-      .then(async (res) => {
-        const text = await res.text();
-        if (!res.ok) throw new Error(`Could not load page (HTTP ${res.status})`);
-        if (!cancelled) setProxyHtml(text);
+    fetchExternalFormHtml({ url })
+      .then(({ html, finalUrl }) => {
+        if (!cancelled) {
+          currentLiveUrlRef.current = finalUrl;
+          setProxyHtml(html);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -656,7 +722,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     }
     setFocusedSelector(null);
     focusedSelectorRef.current = null;
-    setShowInfoPicker(false);
     setShowMoreTools(false);
     setActivePane('assistant');
   };
@@ -670,14 +735,9 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     const hydrated = hydrateFieldMappings(match.matched, vaultRef.current, [field], 'layer1')[0];
     if (!hydrated?.hydratedValue?.trim()) return;
 
-    const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-      field.selector
-    );
-    if (!el) return;
-
     isApplyingRef.current = true;
     try {
-      injectInputValue(el, hydrated.hydratedValue, false);
+      injectFieldValue(root, field, hydrated.hydratedValue, false);
     } finally {
       isApplyingRef.current = false;
     }
@@ -696,18 +756,22 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   clearFieldHandlerRef.current = (selector: string) => {
     const root = getFormRoot();
     if (!root) return;
-    const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-      selector
-    );
-    if (el) {
-      isApplyingRef.current = true;
-      try {
-        clearInputValue(el);
-      } finally {
-        isApplyingRef.current = false;
+    const field = allFieldsRef.current.find((f) => f.selector === selector);
+    isApplyingRef.current = true;
+    try {
+      if (field) {
+        clearFieldValue(root, field);
+      } else {
+        const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+          selector
+        );
+        if (el) clearInputValue(el);
       }
-      persistSnapshotFromDom(root);
+    } finally {
+      isApplyingRef.current = false;
     }
+    persistSnapshotFromDom(root);
+
     const nextList = appliedMappingsRef.current.filter((m) => m.selector !== selector);
     setAppliedMappings(nextList);
     appliedMappingsRef.current = nextList;
@@ -721,19 +785,25 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       if (isApplyingRef.current || !target) return;
       const el = target as HTMLElement;
       if (typeof el.getAttribute !== 'function') return;
-      const selector = getElementSelector(el);
-      if (!selector) return;
-      const idx = allFieldsRef.current.findIndex((f) => f.selector === selector);
+      const matched = findFieldForElement(el, allFieldsRef.current);
+      if (!matched) return;
+      const idx = allFieldsRef.current.findIndex((f) => f.selector === matched.selector);
       if (idx >= 0) {
         setActiveIdx(idx);
         activeIdxRef.current = idx;
-        setFocusedSelector(selector);
-        focusedSelectorRef.current = selector;
+        setFocusedSelector(matched.selector);
+        focusedSelectorRef.current = matched.selector;
         setBubbleDismissed(false);
         const root = getFormRoot();
         if (root) {
-          scrollAndHighlightField(root, selector);
-          refreshBadges(root, allFieldsRef.current, appliedMappingsRef.current, selector, selector);
+          scrollAndHighlightField(root, matched.selector);
+          refreshBadges(
+            root,
+            allFieldsRef.current,
+            appliedMappingsRef.current,
+            matched.selector,
+            matched.selector
+          );
         }
       }
     },
@@ -788,6 +858,62 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
           }
         });
       };
+      // DEV-ONLY: Intercept form submissions inside srcDoc iframe so multi-step POST forms (like W3Schools Next) work live!
+      const onDocSubmit = (e: Event) => {
+        const form = e.target as HTMLFormElement | null;
+        if (!form || form.tagName?.toUpperCase() !== 'FORM') return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const baseUrl = currentLiveUrlRef.current || url || '';
+        const rawAction = form.getAttribute('action') || baseUrl;
+        let targetActionUrl = baseUrl;
+        try {
+          targetActionUrl = new URL(rawAction, baseUrl).href;
+        } catch {
+          targetActionUrl = baseUrl;
+        }
+
+        const method = (form.getAttribute('method') || 'GET').toUpperCase();
+        const fd = new FormData(form);
+        const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | HTMLInputElement | null;
+        if (submitter?.name) {
+          fd.append(submitter.name, submitter.value || '');
+        }
+        const params = new URLSearchParams();
+        fd.forEach((v, k) => {
+          if (typeof v === 'string') params.append(k, v);
+        });
+
+        setIsLoadingPage(true);
+        const submitUrl =
+          method === 'GET'
+            ? `${targetActionUrl}${targetActionUrl.includes('?') ? '&' : '?'}${params.toString()}`
+            : targetActionUrl;
+
+        fetchExternalFormHtml({
+          url: submitUrl,
+          method: method === 'GET' ? 'GET' : 'POST',
+          formBody: method === 'GET' ? undefined : params.toString(),
+        })
+          .then(({ html: nextHtml, finalUrl }) => {
+            currentLiveUrlRef.current = finalUrl;
+            setAppliedMappings([]);
+            setAllFields([]);
+            setHasAttemptedFill(false);
+            setFieldChats({});
+            setProxyHtml(nextHtml);
+          })
+          .catch((err) => {
+            setToastMsg(err instanceof Error ? err.message : 'Could not advance to next step.');
+            window.setTimeout(() => setToastMsg(null), 3200);
+          })
+          .finally(() => {
+            setIsLoadingPage(false);
+          });
+      };
+
+      doc.addEventListener('submit', onDocSubmit, true);
       doc.addEventListener('input', onDocInput);
       doc.addEventListener('change', onDocInput);
       doc.addEventListener('focusin', onDocFocus);
@@ -795,6 +921,14 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       doc.addEventListener('click', onDocFocus);
       doc.addEventListener('scroll', onDocScrollOrResize, true);
       win?.addEventListener('resize', onDocScrollOrResize);
+
+      // Auto-fit non-responsive desktop forms that overflow horizontally on slim mobile screens
+      window.setTimeout(() => {
+        const docEl = doc.documentElement;
+        if (docEl && docEl.clientWidth > 0 && docEl.scrollWidth > docEl.clientWidth * 1.15) {
+          setPageZoom((prev) => (prev === 1 ? 0.75 : prev));
+        }
+      }, 280);
     }
 
     if (autoFillOnOpen && !autoFillConsumedRef.current) {
@@ -845,11 +979,9 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         const layer1 = runLayer1Matcher(scraped, vault);
         const hydrated = hydrateFieldMappings(layer1.matched, vault, scraped, 'layer1');
         for (const item of hydrated) {
-          const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-            item.selector
-          );
-          if (el && el.value !== item.hydratedValue) {
-            injectInputValue(el, item.hydratedValue, false);
+          if (bySelector.has(item.selector)) continue;
+          const meta = scraped.find((f) => f.selector === item.selector);
+          if (meta && injectFieldValue(root, meta, item.hydratedValue, false)) {
             bySelector.set(item.selector, item);
             changed = true;
           }
@@ -866,6 +998,19 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     }
   }, [vault, savedFormValues, hasAttemptedFill, getFormRoot, emitSnapshot]);
 
+  const appendFieldChatMsg = useCallback((selector: string, msg: Omit<FieldChatMessage, 'id'>) => {
+    setFieldChats((prev) => ({
+      ...prev,
+      [selector]: [
+        ...(prev[selector] ?? []),
+        { ...msg, id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
+      ],
+    }));
+    window.setTimeout(() => {
+      fieldChatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 60);
+  }, []);
+
   // Write a value from the Mirrored Control or Ask FormFilla directly into the real form DOM
   const applyValueToActiveField = (
     rawValue: string,
@@ -877,37 +1022,54 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     const root = getFormRoot();
     if (!field || !root) return;
 
-    const finalVal = shouldFormat ? formatValueForField(rawValue, field) : rawValue;
-    const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-      field.selector
-    );
-
-    if (el) {
-      isApplyingRef.current = true;
-      try {
-        if (!finalVal.trim()) {
-          clearInputValue(el);
-        } else {
-          injectInputValue(el, finalVal, isAiDraft);
-        }
-      } finally {
-        isApplyingRef.current = false;
+    let finalVal = shouldFormat ? formatValueForField(rawValue, field) : rawValue;
+    if (finalVal.trim() && (field.tagName === 'select' || field.type === 'radio_group')) {
+      const resolvedOpt = resolveOptionValue(finalVal, field.selectOptions);
+      if (field.type === 'radio_group') {
+        const matchedChoice = field.groupChoices?.find(
+          (c) =>
+            c.value.toLowerCase() === resolvedOpt.toLowerCase() ||
+            c.label.toLowerCase() === resolvedOpt.toLowerCase()
+        );
+        if (matchedChoice) finalVal = matchedChoice.label;
+      } else {
+        finalVal = resolvedOpt;
       }
-      persistSnapshotFromDom(root);
     }
+
+    isApplyingRef.current = true;
+    try {
+      if (!finalVal.trim()) {
+        clearFieldValue(root, field);
+      } else {
+        injectFieldValue(root, field, finalVal, isAiDraft);
+      }
+    } finally {
+      isApplyingRef.current = false;
+    }
+    persistSnapshotFromDom(root);
 
     if (
       persistToVault &&
       saveToMyInfo &&
       !isAiDraft &&
       finalVal.trim() &&
-      field.tagName !== 'textarea'
+      field.tagName !== 'textarea' &&
+      field.type !== 'radio_group' &&
+      field.type !== 'checkbox_group'
     ) {
       const key = field.label
         .toUpperCase()
         .replace(/[^A-Z0-9]+/g, '_')
         .replace(/^_|_$/g, '');
-      onSaveToMyInfo(key, field.label, rawValue);
+      const saveRes = onSaveToMyInfo(key, field.label, rawValue);
+      if (saveRes.conflict) {
+        appendFieldChatMsg(field.selector, {
+          role: 'assistant',
+          text: `Heads up! You already have "${saveRes.conflict.existingLabel}" saved on your phone. To keep it safe, I saved your new one as "${saveRes.conflict.datedLabel}".`,
+          conflict: saveRes.conflict,
+        });
+      }
     }
 
     const nextList = finalVal.trim()
@@ -960,9 +1122,22 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     }
   };
 
-  const handleAskFormFillaSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = askText.trim();
+  const goToSubmitButton = () => {
+    setActivePane('form');
+    const root = getFormRoot();
+    if (root) {
+      window.setTimeout(() => {
+        const found = scrollAndHighlightSubmitButton(root);
+        if (found) {
+          setToastMsg('Ready to submit — tap the green-highlighted button!');
+          window.setTimeout(() => setToastMsg(null), 3200);
+        }
+      }, 240);
+    }
+  };
+
+  const sendFieldChat = async (rawMessage: string) => {
+    const raw = rawMessage.trim();
     if (!raw || isAskingAi) return;
 
     if (looksLikeFillNowCommand(raw)) {
@@ -974,37 +1149,136 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     const field = allFields[activeIdx];
     if (!field) return;
 
+    const cleaned = raw.replace(/^@ai\s*/i, '').trim();
+    setAskText('');
+    appendFieldChatMsg(field.selector, { role: 'user', text: cleaned });
+
     if (!getEffectiveApiKey(settings)) {
-      setToastMsg('Add a DeepSeek API key in AI & Privacy to ask FormFilla.');
-      window.setTimeout(() => setToastMsg(null), 3500);
+      appendFieldChatMsg(field.selector, {
+        role: 'assistant',
+        text: 'Add a DeepSeek API key in AI & Privacy to chat and get smart suggestions.',
+      });
       return;
     }
 
     setIsAskingAi(true);
     try {
-      const cleaned = raw.replace(/^@ai\s*/i, '').trim();
-      const resolved = await resolveUserFieldInput(field, cleaned, vault, settings);
-      const { value } = hydrateTokenString(resolved.resolved_value, vault);
-      applyValueToActiveField(value, resolved.is_ai_generated, true, true);
-      setAskText('');
-      if (resolved.note) {
-        setToastMsg(resolved.note);
-        window.setTimeout(() => setToastMsg(null), 3500);
+      const root = getFormRoot();
+      const history = (fieldChats[field.selector] ?? []).map((m) => ({
+        role: m.role,
+        text: m.text,
+      }));
+      const prevVal = mappingBySelector.get(field.selector)?.hydratedValue ?? '';
+
+      // Prepared locally, ONLY sent if DeepSeek explicitly asks via `need_context`
+      const cleanDomain = domain.split('?')[0].split('#')[0];
+      const nearby = [activeIdx - 1, activeIdx + 1]
+        .filter((i) => i >= 0 && i < allFields.length)
+        .map((i) => ({
+          num: i + 1,
+          label: allFields[i].label,
+          filled: mappingBySelector.has(allFields[i].selector),
+        }));
+
+      const res = await chatWithFormFillaField({
+        field,
+        userMessage: cleaned,
+        fieldHistory: history,
+        currentFieldStatus: prevVal ? 'filled' : 'empty',
+        vault,
+        settings,
+        contextProvider: {
+          formTitle: root ? extractPageTitleHint(root) : undefined,
+          issuerDomain: cleanDomain,
+          nearbyFields: nearby,
+        },
+      });
+
+      let filledDisplay: string | undefined;
+      if (res.fill_value !== null && res.fill_value !== undefined) {
+        const rawFill = Array.isArray(res.fill_value)
+          ? res.fill_value.join(', ')
+          : String(res.fill_value);
+        const { value: hydratedVal } = hydrateTokenString(rawFill, vault);
+        applyValueToActiveField(hydratedVal, res.is_ai_generated ?? true, true, false);
+        filledDisplay = hydratedVal.trim() ? hydratedVal : undefined;
       }
+
+      let conflict: VaultOverwriteConflict | undefined;
+      let savedLabel: string | undefined;
+      if (res.save_entry && res.save_entry.value?.trim() && saveToMyInfo) {
+        const { value: hydratedSaveVal } = hydrateTokenString(res.save_entry.value, vault);
+        if (hydratedSaveVal.trim()) {
+          const saveRes = onSaveToMyInfo(
+            res.save_entry.key || res.save_entry.label,
+            res.save_entry.label || field.label,
+            hydratedSaveVal,
+            res.save_entry.category || 'custom'
+          );
+          if (saveRes.conflict) {
+            conflict = saveRes.conflict;
+          } else {
+            savedLabel = saveRes.savedEntry.label;
+          }
+        }
+      }
+
+      const replyText = conflict
+        ? `${res.reply}\n\nHeads up! You already have "${conflict.existingLabel}" saved — I kept it safe and saved the new one as "${conflict.datedLabel}".`
+        : res.reply;
+
+      appendFieldChatMsg(field.selector, {
+        role: 'assistant',
+        text: replyText,
+        filledValue: filledDisplay,
+        previousValue: prevVal,
+        suggestedChips: res.suggested_chips,
+        conflict,
+        savedLabel,
+      });
     } catch (err) {
-      setToastMsg(err instanceof Error ? err.message : 'FormFilla could not look that up right now.');
-      window.setTimeout(() => setToastMsg(null), 3500);
+      appendFieldChatMsg(field.selector, {
+        role: 'assistant',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'FormFilla could not look that up right now — try again in a second.',
+      });
     } finally {
       setIsAskingAi(false);
     }
   };
 
-  // Live finger-following horizontal swipe handlers (with edge rubber-banding)
+  const handleAskFormFillaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await sendFieldChat(askText);
+  };
+
+  const updateFieldChatMsg = (
+    selector: string,
+    msgId: string,
+    updater: (msg: FieldChatMessage) => FieldChatMessage
+  ) => {
+    setFieldChats((prev) => ({
+      ...prev,
+      [selector]: (prev[selector] ?? []).map((m) => (m.id === msgId ? updater(m) : m)),
+    }));
+  };
+
+  // Live finger-following horizontal swipe handlers (with edge rubber-banding & zoom-pan safety)
   const handleSwipeStart = (e: React.PointerEvent) => {
     const target = e.target as HTMLElement | null;
     if (target?.closest?.('.h-scroll-strip, input, textarea, select, [data-no-swipe]')) {
       swipeStartRef.current = null;
       return;
+    }
+    if (activePane === 'form' && pageZoom < 1) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const nearRightEdge = e.clientX >= rect.right - 44;
+      if (!nearRightEdge) {
+        swipeStartRef.current = null;
+        return;
+      }
     }
     swipeStartRef.current = { x: e.clientX, y: e.clientY };
   };
@@ -1080,16 +1354,77 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       ? 'ai'
       : 'vault';
 
-  const filteredVault = vault.filter((v) => {
-    const q = infoSearch.trim().toLowerCase();
-    if (!q) return true;
-    return v.label.toLowerCase().includes(q) || v.value.toLowerCase().includes(q);
-  });
+  const activeFieldMessages = currentField ? fieldChats[currentField.selector] ?? [] : [];
 
   const renderMirroredControl = () => {
     if (!currentField) return null;
     const currentValue = currentMapping?.hydratedValue ?? '';
     const isCheckable = currentField.type === 'checkbox' || currentField.type === 'radio';
+
+    if (currentField.type === 'radio_group' && currentField.groupChoices?.length) {
+      return (
+        <div className="mirrored-choice-grid" role="radiogroup" aria-label={currentField.label}>
+          {currentField.groupChoices.map((choice) => {
+            const isSelected =
+              currentValue.trim().toLowerCase() === choice.label.trim().toLowerCase() ||
+              currentValue.trim().toLowerCase() === choice.value.trim().toLowerCase();
+            return (
+              <button
+                key={choice.selector}
+                type="button"
+                className={`mirrored-choice-pill ${isSelected ? `selected ${currentStatusClass}` : ''}`}
+                onClick={() => applyValueToActiveField(choice.label, false, false, false)}
+              >
+                <span className="choice-dot">{isSelected ? '✓' : ''}</span>
+                <span>{choice.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (currentField.type === 'checkbox_group' && currentField.groupChoices?.length) {
+      const selectedSet = new Set(
+        currentValue
+          .split(/\s*,\s*/)
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      return (
+        <div className="mirrored-choice-grid" role="group" aria-label={currentField.label}>
+          {currentField.groupChoices.map((choice) => {
+            const isSelected =
+              selectedSet.has(choice.label.trim().toLowerCase()) ||
+              selectedSet.has(choice.value.trim().toLowerCase());
+            return (
+              <button
+                key={choice.selector}
+                type="button"
+                className={`mirrored-choice-pill ${isSelected ? `selected ${currentStatusClass}` : ''}`}
+                onClick={() => {
+                  const next = new Set(selectedSet);
+                  const key = choice.label.trim().toLowerCase();
+                  if (isSelected) {
+                    next.delete(key);
+                    next.delete(choice.value.trim().toLowerCase());
+                  } else {
+                    next.add(key);
+                  }
+                  const labels = currentField.groupChoices!
+                    .filter((c) => next.has(c.label.trim().toLowerCase()) || next.has(c.value.trim().toLowerCase()))
+                    .map((c) => c.label);
+                  applyValueToActiveField(labels.join(', '), false, false, false);
+                }}
+              >
+                <span className="choice-box">{isSelected ? '✓' : ''}</span>
+                <span>{choice.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
 
     if (currentField.tagName === 'select') {
       const opts = currentField.selectOptions ?? [];
@@ -1131,16 +1466,14 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             value={currentValue}
             placeholder={`Write your answer for "${currentField.label}"…`}
             onChange={(e) => applyValueToActiveField(e.target.value, false, false, false)}
-            style={{ resize: 'vertical', minHeight: 82 }}
+            style={{ resize: 'vertical', minHeight: 74 }}
           />
           <button
             type="button"
             className="tray-chip accent"
             style={{ alignSelf: 'flex-start' }}
             disabled={isAskingAi}
-            onClick={() => {
-              setAskText('Draft a warm 2-sentence answer using my background');
-            }}
+            onClick={() => void sendFieldChat('Draft a warm 2-sentence answer using my background')}
           >
             <Sparkles size={12} />
             <span>Draft with FormFilla</span>
@@ -1198,39 +1531,46 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     );
   };
 
+  const isImmersive = fullScreen && activePane === 'form';
+
   return (
-    <div className="workspace-screen" style={{ padding: '4px 0 0', gap: 0 }}>
-      {/* Top Sliding Segmented Pager Bar (Form <-> FormFilla) */}
-      <div className="horizontal-pager-bar">
-        <div className={`pager-segmented-track ${activePane === 'assistant' ? 'right' : ''}`}>
-          <span className="pager-slider-thumb" aria-hidden="true" />
-          <button
-            type="button"
-            className={`pager-pill ${activePane === 'form' ? 'active' : ''}`}
-            onClick={() => setActivePane('form')}
-          >
-            <FileText size={13} />
-            <span>
-              Form {totalFields > 0 ? `(${filledCount}/${totalFields})` : ''}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`pager-pill ${activePane === 'assistant' ? 'active' : ''}`}
-            onClick={() => setActivePane('assistant')}
-          >
-            <Sparkles size={13} />
-            <span>
-              FormFilla
-              {currentField
-                ? ` • #${activeIdx + 1}`
-                : remainingCount > 0
-                  ? ` • ${remainingCount} left`
-                  : ''}
-            </span>
-          </button>
+    <div
+      className={`workspace-screen ${isImmersive ? 'immersive-fullscreen' : ''}`}
+      style={{ padding: isImmersive ? 0 : '4px 0 0', gap: 0 }}
+    >
+      {/* Top Sliding Segmented Pager Bar (Hidden in Immersive Full Screen) */}
+      {!isImmersive && (
+        <div className="horizontal-pager-bar">
+          <div className={`pager-segmented-track ${activePane === 'assistant' ? 'right' : ''}`}>
+            <span className="pager-slider-thumb" aria-hidden="true" />
+            <button
+              type="button"
+              className={`pager-pill ${activePane === 'form' ? 'active' : ''}`}
+              onClick={() => setActivePane('form')}
+            >
+              <FileText size={13} />
+              <span>
+                Form {totalFields > 0 ? `(${filledCount}/${totalFields})` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`pager-pill ${activePane === 'assistant' ? 'active' : ''}`}
+              onClick={() => setActivePane('assistant')}
+            >
+              <Sparkles size={13} />
+              <span>
+                FormFilla
+                {currentField
+                  ? ` • #${activeIdx + 1}`
+                  : remainingCount > 0
+                    ? ` • ${remainingCount} left`
+                    : ''}
+              </span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Horizontal 2-Pane Swipe Viewport */}
       <div
@@ -1268,56 +1608,114 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         >
           {/* ==================== PANE 1: 100% FULL-HEIGHT FORM ==================== */}
           <div
-            className={`horizontal-pane ${activePane === 'form' ? 'is-active-pane' : 'is-inactive-pane'}`}
+            className={`horizontal-pane ${activePane === 'form' ? 'is-active-pane' : 'is-inactive-pane'} ${
+              isImmersive ? 'immersive-pane' : ''
+            }`}
           >
-            <div className={`subject-card-frame ${expanded ? 'expanded' : ''}`}>
-              <div className="subject-card-header">
-                <div className="domain-pill">
-                  <Lock size={12} />
-                  <span>{domain}</span>
-                </div>
-                <div className="subject-card-actions">
-                  {hasAttemptedFill && (
-                    <button
-                      type="button"
-                      className="mini-icon-btn"
-                      aria-label="Fill new fields"
-                      title="Re-fill form"
-                      onClick={() => void triggerFillFormNow()}
-                    >
-                      <Zap size={14} color="#4f46e5" />
-                    </button>
-                  )}
-                  {isLiveUrl && (
-                    <button
-                      type="button"
-                      className="mini-icon-btn"
-                      aria-label="Rescan form"
-                      title="Rescan form"
-                      onClick={() => {
-                        const root = getFormRoot();
-                        if (root) passiveScanRoot(root);
-                      }}
-                    >
-                      <RefreshCw size={14} />
-                    </button>
-                  )}
+            {isImmersive && (
+              <div className="fullscreen-floating-bar">
+                {isLiveUrl && (
                   <button
                     type="button"
-                    className="mini-icon-btn"
-                    aria-label={expanded ? 'Shrink card' : 'Expand card'}
-                    onClick={() => setExpanded((v) => !v)}
+                    className="fullscreen-exit-pill"
+                    aria-label="Toggle page zoom"
+                    onClick={() =>
+                      setPageZoom((z) => (z === 1 ? 0.75 : z === 0.75 ? 0.5 : 1))
+                    }
                   >
-                    {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    <span>{Math.round(pageZoom * 100)}%</span>
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  className="fullscreen-exit-pill"
+                  aria-label="Exit full screen"
+                  onClick={() => onFullScreenChange(false)}
+                >
+                  <Minimize2 size={13} />
+                  <span>Exit</span>
+                </button>
               </div>
+            )}
+
+            <div className={`subject-card-frame ${expanded ? 'expanded' : ''}`}>
+              {!isImmersive && (
+                <div className="subject-card-header">
+                  <div className="domain-pill">
+                    <Lock size={12} style={{ flexShrink: 0 }} />
+                    <span>{domain}</span>
+                  </div>
+                  <div className="subject-card-actions">
+                    {hasAttemptedFill && (
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Fill new fields"
+                        title="Re-fill form"
+                        onClick={() => void triggerFillFormNow()}
+                      >
+                        <Zap size={14} color="#4f46e5" />
+                      </button>
+                    )}
+                    {isLiveUrl && (
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Toggle page zoom"
+                        title="Zoom page (100% / 75% / 50%)"
+                        style={{
+                          fontSize: '0.68rem',
+                          fontWeight: 800,
+                          padding: '3px 7px',
+                          borderRadius: 999,
+                          background: pageZoom < 1 ? '#eef2ff' : 'transparent',
+                          color: pageZoom < 1 ? '#4f46e5' : '#475569',
+                        }}
+                        onClick={() =>
+                          setPageZoom((z) => (z === 1 ? 0.75 : z === 0.75 ? 0.5 : 1))
+                        }
+                      >
+                        {Math.round(pageZoom * 100)}%
+                      </button>
+                    )}
+                    {isLiveUrl && (
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        aria-label="Rescan form"
+                        title="Rescan form"
+                        onClick={() => {
+                          const root = getFormRoot();
+                          if (root) passiveScanRoot(root);
+                        }}
+                      >
+                        <RefreshCw size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      aria-label={expanded ? 'Exit full screen' : 'Full screen'}
+                      title={expanded ? 'Exit full screen' : 'Full screen'}
+                      onClick={() => onFullScreenChange(!expanded)}
+                    >
+                      {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div
                 className="subject-card-scroll"
                 style={
                   isLiveUrl
-                    ? { padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }
+                    ? {
+                        padding: 0,
+                        overflow: pageZoom < 1 ? 'auto' : 'hidden',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        position: 'relative',
+                      }
                     : { paddingBottom: 140 }
                 }
                 onInput={(e) => {
@@ -1341,20 +1739,32 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                       <span>{loadError}</span>
                     </div>
                   ) : proxyHtml ? (
-                    <iframe
-                      ref={iframeRef}
-                      title={domain}
-                      srcDoc={proxyHtml}
-                      sandbox="allow-forms allow-scripts allow-same-origin"
-                      onLoad={handleIframeLoad}
+                    <div
                       style={{
                         width: '100%',
                         height: '100%',
                         flex: 1,
-                        border: 'none',
-                        background: '#ffffff',
+                        position: 'relative',
+                        overflow: pageZoom < 1 ? 'auto' : 'hidden',
                       }}
-                    />
+                    >
+                      <iframe
+                        ref={iframeRef}
+                        title={domain}
+                        srcDoc={proxyHtml}
+                        sandbox="allow-forms allow-scripts allow-same-origin"
+                        onLoad={handleIframeLoad}
+                        style={{
+                          width: `${100 / pageZoom}%`,
+                          height: `${100 / pageZoom}%`,
+                          transform: pageZoom < 1 ? `scale(${pageZoom})` : undefined,
+                          transformOrigin: 'top left',
+                          border: 'none',
+                          background: '#ffffff',
+                          display: 'block',
+                        }}
+                      />
+                    </div>
                   ) : (
                     <div style={{ padding: 24, color: '#64748b', fontSize: '0.9rem' }}>
                       Loading {domain}…
@@ -1557,45 +1967,233 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                           <button
                             type="button"
                             className="celebrate-btn"
-                            onClick={() => setActivePane('form')}
+                            onClick={goToSubmitButton}
                           >
                             Go Submit →
                           </button>
                         </div>
                       )}
 
-                      {/* Mascot + Plain-English Question + Clean Input (Directional Page-Turn!) */}
+                      {/* Pinned Main Question Bubble (Mascot inside Header + Chat Left Indent) */}
                       {currentField && guidance && (
                         <>
                           <div
                             key={currentField.selector}
-                            className={`question-slide-body dir-${fieldNavDir}`}
+                            className={`pinned-question-zone question-slide-body dir-${fieldNavDir}`}
                           >
-                            <div className="question-mascot-head">
-                              <FormFillaMascot size={46} mood={mascotMood} />
-                              <div className="question-speech-box">
-                                <div className="question-speech-title">
-                                  <span className="q-num-circle">#{activeIdx + 1}</span>
-                                  <span>{currentField.label}</span>
-                                  {currentStatusClass !== 'empty' && (
-                                    <span
-                                      className={`mirrored-status-tag ${currentStatusClass}`}
-                                      style={{ marginLeft: 'auto' }}
-                                    >
-                                      {currentStatusClass === 'vault' ? 'Filled ✓' : 'AI draft'}
-                                    </span>
-                                  )}
-                                </div>
-                                <div>{guidance.explanation}</div>
-                                <div className="question-inline-example">
-                                  e.g. <span>{guidance.example.replace(/^e\.g\.?\s*/i, '')}</span>
-                                </div>
-                                <div className="mirrored-field-box">{renderMirroredControl()}</div>
+                            <div className="question-speech-box chat-indented-bubble">
+                              <div className="question-speech-title">
+                                <FormFillaMascot size={26} mood={mascotMood} />
+                                <span className="q-num-circle">#{activeIdx + 1}</span>
+                                <span className="q-label-text">{currentField.label}</span>
+                                {currentStatusClass !== 'empty' && (
+                                  <span
+                                    className={`mirrored-status-tag ${currentStatusClass}`}
+                                    style={{ marginLeft: 'auto' }}
+                                  >
+                                    {currentStatusClass === 'vault' ? 'Filled ✓' : 'AI draft'}
+                                  </span>
+                                )}
                               </div>
+                              <div>{guidance.explanation}</div>
+                              {currentField.type !== 'radio_group' &&
+                                currentField.type !== 'checkbox_group' && (
+                                  <div className="question-inline-example">
+                                    e.g. <span>{guidance.example.replace(/^e\.g\.?\s*/i, '')}</span>
+                                  </div>
+                                )}
+                              <div className="mirrored-field-box">{renderMirroredControl()}</div>
                             </div>
                           </div>
 
-                          {/* Simple 3-Control Footer (Zero Clutter, Fits Any Phone Width) */}
+                          {/* Scrollable Per-Field Mini-Chat + AI Suggestions */}
+                          <div className="field-chat-thread" data-no-swipe="true">
+                            {activeFieldMessages.length === 0 ? (
+                              <div className="field-quick-suggest-row">
+                                <button
+                                  type="button"
+                                  className="field-suggest-pill"
+                                  disabled={isAskingAi}
+                                  onClick={() =>
+                                    void sendFieldChat(
+                                      currentField.type === 'radio_group' ||
+                                        currentField.type === 'checkbox_group' ||
+                                        currentField.tagName === 'select'
+                                        ? 'Pick the most likely correct answer for me and explain briefly'
+                                        : 'Suggest the best answer for this box'
+                                    )
+                                  }
+                                >
+                                  <Sparkles size={12} />
+                                  <span>
+                                    {currentField.type === 'radio_group' ||
+                                    currentField.type === 'checkbox_group' ||
+                                    currentField.tagName === 'select'
+                                      ? 'Suggest best answer'
+                                      : 'AI suggest'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="field-suggest-pill muted"
+                                  disabled={isAskingAi}
+                                  onClick={() =>
+                                    void sendFieldChat('Explain what this box is asking for simply')
+                                  }
+                                >
+                                  <span>Explain this</span>
+                                </button>
+                              </div>
+                            ) : (
+                              activeFieldMessages.map((msg) => (
+                                <div
+                                  key={msg.id}
+                                  className={`field-chat-msg ${msg.role}`}
+                                >
+                                  <div className="field-chat-bubble">
+                                    {msg.role === 'assistant' && (
+                                      <div className="field-chat-sender">
+                                        <FormFillaMascot size={18} mood="idle" />
+                                        <span>FormFilla</span>
+                                      </div>
+                                    )}
+                                    <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
+
+                                    {msg.filledValue && (
+                                      <div className="field-chat-filled-row">
+                                        <span className="field-filled-pill">
+                                          <Check size={11} />
+                                          <span>Filled #{activeIdx + 1}</span>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          className="field-undo-pill"
+                                          onClick={() =>
+                                            applyValueToActiveField(
+                                              msg.previousValue ?? '',
+                                              false,
+                                              false,
+                                              false
+                                            )
+                                          }
+                                        >
+                                          <RotateCcw size={10} />
+                                          <span>Undo</span>
+                                        </button>
+                                      </div>
+                                    )}
+
+                                    {msg.savedLabel && (
+                                      <div className="field-saved-pill">
+                                        <Bookmark size={10} />
+                                        <span>Saved to My Info: {msg.savedLabel}</span>
+                                      </div>
+                                    )}
+
+                                    {/* Zero-Exposure Overwrite Flag Card */}
+                                    {msg.conflict && (
+                                      <div className="conflict-flag-card">
+                                        <div className="conflict-flag-head">
+                                          <AlertTriangle size={13} />
+                                          <span>Saved info conflict protected</span>
+                                        </div>
+                                        {msg.conflictResolved ? (
+                                          <div className="conflict-resolved-note">
+                                            {msg.conflictResolved === 'replaced'
+                                              ? `✓ Replaced original "${msg.conflict.existingLabel}".`
+                                              : `✓ Kept both — saved as "${msg.conflict.datedLabel}".`}
+                                          </div>
+                                        ) : (
+                                          <>
+                                            {msg.peekedOld && (
+                                              <div className="conflict-peek-box">
+                                                Previous value (on-device only):{' '}
+                                                <strong>{msg.conflict.existingValue}</strong>
+                                              </div>
+                                            )}
+                                            <div className="conflict-flag-actions">
+                                              <button
+                                                type="button"
+                                                className="conflict-btn keep"
+                                                onClick={() =>
+                                                  updateFieldChatMsg(
+                                                    currentField.selector,
+                                                    msg.id,
+                                                    (m) => ({ ...m, conflictResolved: 'kept' })
+                                                  )
+                                                }
+                                              >
+                                                Keep both
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="conflict-btn replace"
+                                                onClick={() => {
+                                                  onResolveVaultConflict(
+                                                    msg.conflict!.existingKey,
+                                                    msg.conflict!.datedKey,
+                                                    msg.conflict!.newValue
+                                                  );
+                                                  updateFieldChatMsg(
+                                                    currentField.selector,
+                                                    msg.id,
+                                                    (m) => ({ ...m, conflictResolved: 'replaced' })
+                                                  );
+                                                }}
+                                              >
+                                                Replace original
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="conflict-btn peek"
+                                                onClick={() =>
+                                                  updateFieldChatMsg(
+                                                    currentField.selector,
+                                                    msg.id,
+                                                    (m) => ({ ...m, peekedOld: !m.peekedOld })
+                                                  )
+                                                }
+                                              >
+                                                <Eye size={11} />
+                                                <span>{msg.peekedOld ? 'Hide' : 'Peek old'}</span>
+                                              </button>
+                                            </div>
+                                          </>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    {msg.suggestedChips && msg.suggestedChips.length > 0 && (
+                                      <div className="field-chat-chips">
+                                        {msg.suggestedChips.map((chip) => (
+                                          <button
+                                            key={chip}
+                                            type="button"
+                                            className="field-suggest-pill"
+                                            disabled={isAskingAi}
+                                            onClick={() => void sendFieldChat(chip)}
+                                          >
+                                            <span>{chip}</span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              ))
+                            )}
+
+                            {isAskingAi && (
+                              <div className="field-chat-msg assistant">
+                                <div className="field-chat-bubble thinking">
+                                  FormFilla is thinking…
+                                </div>
+                              </div>
+                            )}
+                            <div ref={fieldChatEndRef} />
+                          </div>
+
+                          {/* Simple 3-Control Footer (Pinned at Bottom of Card) */}
                           <div className="simple-card-footer">
                             <button
                               type="button"
@@ -1631,7 +2229,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                 <button
                                   type="button"
                                   className="simple-next-btn done"
-                                  onClick={() => setActivePane('form')}
+                                  onClick={goToSubmitButton}
                                 >
                                   <span>Done</span>
                                   <Check size={13} />
@@ -1694,11 +2292,14 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                               <div className="more-tools-chips">
                                 <button
                                   type="button"
-                                  className={`tray-chip ${showInfoPicker ? 'accent' : ''}`}
-                                  onClick={() => setShowInfoPicker((v) => !v)}
+                                  className="tray-chip accent"
+                                  onClick={() => {
+                                    setShowMoreTools(false);
+                                    onOpenMyInfo();
+                                  }}
                                 >
                                   <BookUser size={12} />
-                                  <span>Pick from My Info</span>
+                                  <span>Go to My Info →</span>
                                 </button>
 
                                 {currentField.tagName !== 'textarea' && (
@@ -1742,33 +2343,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                   </button>
                                 )}
                               </div>
-
-                              {/* Inline Searchable My Info Picker */}
-                              {showInfoPicker && (
-                                <div className="info-picker-box">
-                                  <input
-                                    type="text"
-                                    value={infoSearch}
-                                    onChange={(e) => setInfoSearch(e.target.value)}
-                                    placeholder="Search your saved info…"
-                                  />
-                                  <div className="h-scroll-strip">
-                                    {filteredVault.map((entry) => (
-                                      <button
-                                        key={entry.key}
-                                        type="button"
-                                        className="tray-chip"
-                                        onClick={() => {
-                                          applyValueToActiveField(entry.value, false, true, false);
-                                          setShowInfoPicker(false);
-                                        }}
-                                      >
-                                        <strong>{entry.label}:</strong> {entry.value.slice(0, 18)}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
                             </div>
                           )}
                         </>

@@ -34,9 +34,12 @@ import {
   deleteVaultEntry,
   loadSettings,
   loadVault,
+  resolveVaultConflictReplace,
+  safeSaveVaultEntry,
   saveSettings,
   upsertVaultEntry,
   wipeVaultAndSettings,
+  type SafeVaultSaveResult,
 } from './services/vault';
 import type { AppSettings, VaultEntry } from './types/copilot';
 
@@ -44,6 +47,8 @@ type Screen = 'chat' | 'subject_card' | 'my_info' | 'settings';
 
 export const App: React.FC = () => {
   const [screen, setScreen] = useState<Screen>('chat');
+  const [returnToFormFromInfo, setReturnToFormFromInfo] = useState(false);
+  const [isFormFullScreen, setIsFormFullScreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [privacyToast, setPrivacyToast] = useState(false);
 
@@ -267,14 +272,26 @@ export const App: React.FC = () => {
         pendingNormalFields,
       });
 
+      const overwriteNotices: string[] = [];
       if (result.save_to_info && result.save_to_info.length > 0) {
         let latestVault = vault;
         for (const item of result.save_to_info) {
           const normalizedKey = /^(CGPA|CUMULATIVE_GPA|GPA)$/i.test(item.key) ? 'GPA' : item.key;
-          latestVault = upsertVaultEntry({ ...item, key: normalizedKey });
+          const saved = safeSaveVaultEntry({ ...item, key: normalizedKey });
+          latestVault = saved.vault;
+          if (saved.conflict) {
+            overwriteNotices.push(
+              `⚠️ You already had "${saved.conflict.existingLabel}" saved — to avoid overwriting it, I saved your new value as "${saved.conflict.datedLabel}" in My Info.`
+            );
+          }
         }
         setVault(latestVault);
       }
+
+      const finalReply =
+        overwriteNotices.length > 0
+          ? `${result.reply}\n\n${overwriteNotices.join('\n')}`
+          : result.reply;
 
       const formPatch: Record<string, { value: string; isAi: boolean }> = {};
       const updatedSelectors = new Set<string>();
@@ -306,7 +323,7 @@ export const App: React.FC = () => {
           {
             id: `${Date.now()}-${Math.random()}`,
             role: 'assistant',
-            text: result.reply,
+            text: finalReply,
             linkPreview: result.linkPreview
               ? { title: result.linkPreview.title, domain: result.linkPreview.domain }
               : undefined,
@@ -353,8 +370,19 @@ export const App: React.FC = () => {
     }, 350);
   };
 
-  const handleSaveToMyInfo = (key: string, label: string, value: string) => {
-    setVault(upsertVaultEntry({ key, label, category: 'custom', value }));
+  const handleSaveToMyInfo = (
+    key: string,
+    label: string,
+    value: string,
+    category: VaultEntry['category'] = 'custom'
+  ): SafeVaultSaveResult => {
+    const res = safeSaveVaultEntry({ key, label, category, value });
+    setVault(res.vault);
+    return res;
+  };
+
+  const handleResolveVaultConflict = (existingKey: string, datedKey: string, newValue: string) => {
+    setVault(resolveVaultConflictReplace(existingKey, datedKey, newValue));
   };
 
   const handleSettingsChange = (next: AppSettings) => {
@@ -375,50 +403,71 @@ export const App: React.FC = () => {
 
   return (
     <div className="phone-viewport">
-      <header className="top-bar">
-        {screen === 'subject_card' ? (
-          <button type="button" className="top-left-btn" onClick={handleExitSubjectCard}>
-            <ArrowLeft size={18} />
-            <span>Chat</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="top-left-btn"
-            aria-label="Open menu"
-            onClick={() => setDrawerOpen(true)}
-          >
-            <Menu size={20} />
-          </button>
-        )}
-
-        <span className="brand-title">FormBuddy</span>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {screen === 'chat' && (
+      {!(screen === 'subject_card' && isFormFullScreen) && (
+        <header className="top-bar">
+          {screen === 'subject_card' ? (
             <button
               type="button"
-              className="mini-icon-btn"
-              aria-label="New chat"
-              title="New chat"
-              onClick={handleCreateNewChat}
+              className="top-left-btn"
+              onClick={() => {
+                setIsFormFullScreen(false);
+                handleExitSubjectCard();
+              }}
             >
-              <SquarePen size={18} />
+              <ArrowLeft size={18} />
+              <span>Chat</span>
+            </button>
+          ) : screen === 'my_info' && returnToFormFromInfo && activeThread.activeCard ? (
+            <button
+              type="button"
+              className="top-left-btn"
+              onClick={() => {
+                setReturnToFormFromInfo(false);
+                setScreen('subject_card');
+              }}
+            >
+              <ArrowLeft size={18} />
+              <span>Form</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="top-left-btn"
+              aria-label="Open menu"
+              onClick={() => setDrawerOpen(true)}
+            >
+              <Menu size={20} />
             </button>
           )}
-          <button
-            type="button"
-            className="private-pill"
-            onClick={() => {
-              setPrivacyToast(true);
-              window.setTimeout(() => setPrivacyToast(false), 3000);
-            }}
-          >
-            <Lock size={12} />
-            <span>Private</span>
-          </button>
-        </div>
-      </header>
+
+          <span className="brand-title">FormBuddy</span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {screen === 'chat' && (
+              <button
+                type="button"
+                className="mini-icon-btn"
+                aria-label="New chat"
+                title="New chat"
+                onClick={handleCreateNewChat}
+              >
+                <SquarePen size={18} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="private-pill"
+              onClick={() => {
+                setPrivacyToast(true);
+                window.setTimeout(() => setPrivacyToast(false), 3000);
+              }}
+            >
+              <Lock size={12} />
+              <span>Private</span>
+            </button>
+          </div>
+        </header>
+      )}
 
       {privacyToast && (
         <div
@@ -472,6 +521,8 @@ export const App: React.FC = () => {
             domain={activeThread.activeCard.domain}
             url={activeThread.activeCard.url}
             autoFillOnOpen={autoFillOnOpen}
+            fullScreen={isFormFullScreen}
+            onFullScreenChange={setIsFormFullScreen}
             vault={vault}
             settings={settings}
             savedFormValues={activeThread.formValues}
@@ -479,6 +530,12 @@ export const App: React.FC = () => {
               updateThread(activeThread.id, (t) => ({ ...t, formValues: values }))
             }
             onSaveToMyInfo={handleSaveToMyInfo}
+            onResolveVaultConflict={handleResolveVaultConflict}
+            onOpenMyInfo={() => {
+              setIsFormFullScreen(false);
+              setReturnToFormFromInfo(true);
+              setScreen('my_info');
+            }}
             onProgressChange={(filledCount, totalCount) =>
               updateThread(activeThread.id, (t) => ({
                 ...t,
@@ -497,6 +554,7 @@ export const App: React.FC = () => {
               });
             }}
             onBackToChatWithNote={(note) => {
+              setIsFormFullScreen(false);
               pushMessageToThread(activeThread.id, { role: 'assistant', text: note });
               setAutoFillOnOpen(false);
               setScreen('chat');
@@ -511,6 +569,7 @@ export const App: React.FC = () => {
           onUpsert={(entry) => setVault(upsertVaultEntry(entry))}
           onDelete={(key) => setVault(deleteVaultEntry(key))}
           onAddByChatting={() => {
+            setReturnToFormFromInfo(false);
             setScreen('chat');
             pushMessageToThread(activeThread.id, {
               role: 'assistant',

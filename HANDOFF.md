@@ -60,8 +60,10 @@
 5. **Client-Side File Auto-Compressor:**
    - Add client-side image/PDF downsampling (< 500 KB) for portal upload fields.
 6. **Serverless AI Proxy for Subscribers:**
-   - Deploy a lightweight proxy endpoint for the shared subscriber Gemini key so no master API key is bundled in the public APK.
-7. **Build & Sideload First Android APK:**
+   - Deploy a lightweight proxy endpoint for the shared subscriber DeepSeek key so no master API key is bundled in the public APK (and rotate dev API keys before shipping).
+7. **Android Port Reminder (Remove Dev-Only Proxies):**
+   - Remove the dev-only `/api/form-proxy` and `/api/asset-proxy` middlewares from `vite.config.ts` once forms load inside native Capacitor Android `WebView` (real origin loads 100% of external CSS/fonts natively and supports native pinch-to-zoom + optional zero-DOM native badge overlay).
+8. **Build & Sideload First Android APK:**
    - Verify `.github/workflows/build.yml` produces `app-debug.apk` cleanly on GitHub Actions and test on a physical Android device.
 
 ---
@@ -73,4 +75,4 @@ pnpm dev          # Local dev server on http://localhost:5173
 pnpm build        # Typecheck + production bundle
 pnpm cap:sync     # Build + sync Capacitor Android project
 ```
-Copy `.env.example` to `.env` and set `VITE_GEMINI_API_KEY` (or paste a key in **☰ → AI & Privacy**).
+Copy `.env.example` to `.env` and set `VITE_DEEPSEEK_API_KEY` (or paste a key in **☰ → AI & Privacy**).
