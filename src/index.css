@@ -431,6 +431,8 @@ body,
   border-radius: 18px;
   font-size: 0.92rem;
   line-height: 1.48;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .msg-row.user .msg-bubble {
@@ -1158,7 +1160,6 @@ body,
   min-height: 0;
   overflow: hidden;
   position: relative;
-  touch-action: pan-y;
 }
 
 .horizontal-track {
@@ -2539,3 +2540,664 @@ body,
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* =====================================================================
+   MATERIAL 3 EXPRESSIVE ANDROID FEEL, RIPPLES, ZERO BLUE HIGHLIGHTS,
+   BIG HITBOXES, KEYBOARD-AWARE SCROLLING, AI AURA & APPROVAL CARDS
+   ===================================================================== */
+
+/* 1. Kill Android WebView blue tap flash, accidental text selection & lingering touch focus rings */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+[role="button"],
+.top-bar,
+.drawer-panel,
+.horizontal-pager-bar,
+.number-strip-bar,
+.mascot-peek-wrap,
+.info-row-head,
+.subject-card-header,
+.simple-card-footer {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+button:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.field-group input:focus,
+.field-group textarea:focus,
+.info-inline-input:focus,
+.buddy-inline-form input:focus,
+.mirrored-field-control:focus {
+  outline: none;
+  border-color: #6366f1;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.12);
+}
+
+/* 2. Native Android safe-area insets & crisp overscroll containment */
+.top-bar {
+  padding-top: calc(10px + env(safe-area-inset-top));
+  padding-bottom: 10px;
+}
+
+.composer-wrap {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom));
+}
+
+.page-scroll {
+  padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.chat-scroll,
+.drawer-thread-list,
+.subject-card-scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 3. Global Material 3 Expressive Ink Ripple Layer */
+.m3-ripple-relative {
+  position: relative;
+}
+
+.m3-ripple-host {
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.m3-ripple {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  transform: scale(0);
+  opacity: 0.92;
+  will-change: transform, opacity;
+  transition:
+    transform 420ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 320ms ease;
+  z-index: 0;
+}
+
+.m3-ripple-light {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.44) 0%,
+    rgba(255, 255, 255, 0.24) 68%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+
+.m3-ripple-dark {
+  background: radial-gradient(
+    circle,
+    rgba(79, 70, 229, 0.22) 0%,
+    rgba(79, 70, 229, 0.12) 68%,
+    rgba(79, 70, 229, 0) 100%
+  );
+}
+
+.m3-ripple.m3-ripple-expand {
+  transform: scale(1);
+}
+
+.m3-ripple.m3-ripple-fade {
+  opacity: 0;
+}
+
+/* Keep icons/text crisp above ripple ink */
+.m3-ripple-host > *:not(.m3-ripple) {
+  position: relative;
+  z-index: 1;
+}
+
+/* 4. Generous Android Touch Targets (40px–48px Material 3 Hitboxes) */
+.top-left-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+}
+
+.top-left-btn:active {
+  transform: scale(0.95);
+}
+
+.private-pill {
+  min-height: 38px;
+  padding: 6px 13px;
+  font-size: 0.76rem;
+}
+
+.mini-icon-btn {
+  min-width: 40px;
+  min-height: 40px;
+  width: auto;
+  height: auto;
+  padding: 0 8px;
+  border-radius: 12px;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+}
+
+.mini-icon-btn:active {
+  transform: scale(0.93);
+}
+
+.pager-segmented-track {
+  padding: 4px;
+  min-width: 264px;
+}
+
+.pager-slider-thumb {
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+}
+
+.pager-pill {
+  min-height: 40px;
+  padding: 8px 14px;
+  font-size: 0.79rem;
+}
+
+.num-nav-btn {
+  width: 38px;
+  height: 38px;
+}
+
+.number-bubble-pill {
+  min-height: 36px;
+  padding: 6px 13px;
+  font-size: 0.78rem;
+}
+
+.mascot-speech-x {
+  width: 34px;
+  height: 34px;
+}
+
+.mascot-speech-cta,
+.mascot-undo-btn {
+  min-height: 38px;
+  padding: 8px 13px;
+  font-size: 0.78rem;
+}
+
+.tray-chip,
+.field-suggest-pill,
+.conflict-btn,
+.field-undo-pill {
+  min-height: 38px;
+  padding: 8px 13px;
+  font-size: 0.77rem;
+}
+
+.simple-next-btn,
+.celebrate-btn,
+.fullscreen-exit-pill {
+  min-height: 40px;
+  padding: 9px 16px;
+  font-size: 0.8rem;
+}
+
+.mirrored-choice-pill {
+  min-height: 44px;
+  padding: 10px 13px;
+  font-size: 0.82rem;
+}
+
+.mirrored-clear-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.composer-icon-btn,
+.composer-send-btn,
+.ask-send-btn {
+  width: 40px;
+  height: 40px;
+}
+
+.chat-chip-btn {
+  min-height: 38px;
+  padding: 8px 14px;
+}
+
+.drawer-item {
+  min-height: 48px;
+}
+
+.thread-row {
+  min-height: 48px;
+  padding: 8px 10px;
+}
+
+/* 5. Keyboard-Aware Single-Scroll FormFilla Unified View */
+.question-story-card {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px;
+  gap: 10px;
+}
+
+.pinned-question-zone {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: #ffffff;
+  padding-bottom: 6px;
+  margin-bottom: -4px;
+}
+
+.question-story-card.keyboard-open .pinned-question-zone {
+  position: static;
+  z-index: auto;
+}
+
+.field-chat-thread {
+  flex: 1 0 auto;
+  overflow: visible;
+  min-height: 36px;
+}
+
+.assistant-column.keyboard-compact {
+  gap: 5px;
+}
+
+.assistant-column.keyboard-compact .number-strip-bar {
+  margin-bottom: -2px;
+}
+
+.assistant-column.keyboard-compact .question-story-card {
+  padding: 9px 10px;
+}
+
+.assistant-column.keyboard-compact .question-speech-box {
+  padding: 8px 10px;
+}
+
+@media (max-height: 520px) {
+  .pinned-question-zone {
+    position: static;
+  }
+}
+
+.ask-formfilla-bar {
+  margin-bottom: env(safe-area-inset-bottom);
+  padding: 6px 6px 6px 10px;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+/* 6. Living FormFilla AI Aura & Expressive Android Motion */
+@keyframes aiAuraGlow {
+  0% {
+    border-color: #4f46e5;
+    box-shadow:
+      0 0 0 2px rgba(79, 70, 229, 0.24),
+      0 8px 24px rgba(79, 70, 229, 0.26);
+  }
+  50% {
+    border-color: #8b5cf6;
+    box-shadow:
+      0 0 0 4px rgba(139, 92, 246, 0.28),
+      0 10px 28px rgba(6, 182, 212, 0.28);
+  }
+  100% {
+    border-color: #4f46e5;
+    box-shadow:
+      0 0 0 2px rgba(79, 70, 229, 0.24),
+      0 8px 24px rgba(79, 70, 229, 0.26);
+  }
+}
+
+.ask-formfilla-bar.is-thinking-aura {
+  animation: aiAuraGlow 1.6s ease-in-out infinite;
+}
+
+@keyframes fabSoftAura {
+  0%,
+  100% {
+    box-shadow:
+      0 10px 26px rgba(79, 70, 229, 0.36),
+      0 0 0 0 rgba(99, 102, 241, 0.28);
+  }
+  50% {
+    box-shadow:
+      0 14px 32px rgba(79, 70, 229, 0.44),
+      0 0 0 6px rgba(99, 102, 241, 0);
+  }
+}
+
+.formbuddy-fab {
+  min-height: 46px;
+  padding: 12px 18px;
+  animation: fabSoftAura 2.8s ease-in-out infinite;
+}
+
+.formbuddy-fab:active {
+  transform: scale(0.96);
+}
+
+@keyframes celebratePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.94) translateY(6px);
+  }
+  70% {
+    transform: scale(1.02) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.celebrate-banner {
+  animation: celebratePop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes backdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.drawer-backdrop {
+  animation: backdropFadeIn 0.22s ease;
+}
+
+.drawer-panel {
+  padding-top: calc(18px + env(safe-area-inset-top));
+  padding-bottom: calc(18px + env(safe-area-inset-bottom));
+  animation: drawerSlideIn 0.3s cubic-bezier(0.05, 0.7, 0.1, 1);
+}
+
+@keyframes screenFadeSlide {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.screen-enter {
+  animation: screenFadeSlide 0.24s cubic-bezier(0.05, 0.7, 0.1, 1);
+}
+
+/* 7. My Info Safe 2-Step Deletion & Material 3 Undo Snackbar */
+.info-row-head {
+  gap: 8px;
+  min-height: 40px;
+}
+
+.info-row-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #475569;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.info-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.info-copy-btn {
+  min-height: 38px;
+  padding: 7px 13px;
+  font-size: 0.76rem;
+}
+
+.info-delete-trigger {
+  color: #94a3b8;
+}
+
+.info-delete-trigger:hover {
+  color: #ef4444;
+  background: #fef2f2;
+}
+
+.info-confirm-cancel-btn,
+.info-confirm-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.12s ease;
+}
+
+.info-confirm-cancel-btn {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.info-confirm-delete-btn {
+  background: #ef4444;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.28);
+}
+
+.info-confirm-cancel-btn:active,
+.info-confirm-delete-btn:active {
+  transform: scale(0.95);
+}
+
+@keyframes snackbarRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.m3-snackbar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  width: min(calc(100% - 32px), 432px);
+  z-index: 60;
+  background: #1e293b;
+  color: #f8fafc;
+  border-radius: 16px;
+  padding: 10px 12px 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.34);
+  animation: snackbarRise 0.26s cubic-bezier(0.05, 0.7, 0.1, 1);
+}
+
+.m3-snackbar-text {
+  font-size: 0.84rem;
+  line-height: 1.35;
+}
+
+.snackbar-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: none;
+  background: #818cf8;
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Settings Touch Haptics Toggle Row */
+.settings-toggle-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 6px 4px;
+  min-height: 44px;
+  border-radius: 12px;
+  font-family: inherit;
+}
+
+/* 8. FormBuddy Approval-Gated Action Card in Chat */
+.action-approval-card {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: #f8f7ff;
+  border: 1.5px solid #c7d2fe;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action-approval-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #4f46e5;
+}
+
+.action-approval-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.84rem;
+  color: #0f172a;
+}
+
+.action-approval-url {
+  font-size: 0.77rem;
+  color: #475569;
+  word-break: break-all;
+  background: #ffffff;
+  border: 1px solid rgba(79, 70, 229, 0.16);
+  border-radius: 8px;
+  padding: 5px 8px;
+}
+
+.action-approval-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.action-approval-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.12s ease;
+}
+
+.action-approval-btn:active {
+  transform: scale(0.96);
+}
+
+.action-approval-btn.approve {
+  flex: 1;
+  background: linear-gradient(135deg, #4f46e5, #6366f1);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.28);
+}
+
+.action-approval-btn.decline {
+  background: #ffffff;
+  color: #475569;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+.action-approval-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.action-approval-status.approved {
+  color: #065f46;
+}
+
+.action-approval-status.declined {
+  color: #64748b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-backdrop,
+  .drawer-panel,
+  .screen-enter,
+  .ask-formfilla-bar.is-thinking-aura,
+  .formbuddy-fab,
+  .celebrate-banner,
+  .m3-snackbar,
+  .m3-ripple {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+

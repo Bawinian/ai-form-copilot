@@ -38,6 +38,7 @@ import {
   type FocusedFieldActionOptions,
 } from '../engine/domBridge';
 import { chatWithFormFillaField, runLayer2CoPilot } from '../services/aiCopilot';
+import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFeel';
 import { formatValueForField, getFieldGuidance, resolveOptionValue } from '../services/fieldHelpers';
 import { fetchExternalFormHtml } from '../services/formFetcher';
 import { runLayer1Matcher } from '../services/layer1Matcher';
@@ -83,6 +84,7 @@ interface SubjectCardWorkspaceProps {
   autoFillOnOpen: boolean;
   fullScreen: boolean;
   onFullScreenChange: (next: boolean) => void;
+  backFromAssistantRef?: React.MutableRefObject<(() => boolean) | null>;
   vault: VaultEntry[];
   settings: AppSettings;
   savedFormValues: Record<string, { value: string; isAi: boolean }>;
@@ -147,6 +149,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   autoFillOnOpen,
   fullScreen,
   onFullScreenChange,
+  backFromAssistantRef,
   vault,
   settings,
   savedFormValues,
@@ -163,14 +166,12 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const formRef = useRef<HTMLFormElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const currentLiveUrlRef = useRef<string>(url || '');
-  const swipeStartRef = useRef<{ x: number; y: number; locked?: 'h' | 'v' } | null>(null);
   const bubbleStripRef = useRef<HTMLDivElement | null>(null);
   const bubbleBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fieldChatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [activePane, setActivePane] = useState<'form' | 'assistant'>('form');
-  const [dragOffsetX, setDragOffsetX] = useState(0);
-  const [isDraggingPane, setIsDraggingPane] = useState(false);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [fieldNavDir, setFieldNavDir] = useState<'next' | 'prev'>('next');
   const [proxyHtml, setProxyHtml] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -194,6 +195,45 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const [askText, setAskText] = useState('');
   const [saveToMyInfo, setSaveToMyInfo] = useState(true);
   const [showMoreTools, setShowMoreTools] = useState(false);
+
+  const switchPane = useCallback((next: 'form' | 'assistant') => {
+    setActivePane((prev) => {
+      if (prev !== next) hapticSnap();
+      return next;
+    });
+  }, []);
+
+  // Detect soft keyboard / compact vertical viewport so FormFilla un-pins and scrolls freely
+  useEffect(() => {
+    const checkViewport = () => {
+      const vv = window.visualViewport;
+      const effectiveHeight = vv ? vv.height : window.innerHeight;
+      const shrunkByKeyboard = vv ? window.innerHeight - vv.height > 140 : false;
+      setIsKeyboardOpen(shrunkByKeyboard || effectiveHeight <= 520);
+    };
+    checkViewport();
+    window.addEventListener('resize', checkViewport);
+    window.visualViewport?.addEventListener('resize', checkViewport);
+    return () => {
+      window.removeEventListener('resize', checkViewport);
+      window.visualViewport?.removeEventListener('resize', checkViewport);
+    };
+  }, []);
+
+  // Let Android hardware Back glide FormFilla -> Form before exiting the form
+  useEffect(() => {
+    if (!backFromAssistantRef) return;
+    backFromAssistantRef.current = () => {
+      if (activePaneRef.current === 'assistant') {
+        switchPane('form');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      backFromAssistantRef.current = null;
+    };
+  }, [backFromAssistantRef, switchPane]);
 
   const isApplyingRef = useRef(false);
   const lastBatchSelectorsRef = useRef<string[]>([]);
@@ -543,6 +583,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       if (!root) return;
 
       if (detectLoginWall(root)) {
+        hapticWarning();
         const msg =
           'This page looks like a login screen — sign in first, then tap FormFilla when the form appears.';
         setToastMsg(msg);
@@ -557,6 +598,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         return;
       }
 
+      hapticSnap();
       setHasAttemptedFill(true);
       setBubbleDismissed(false);
       setToastMsg(null);
@@ -621,6 +663,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       }
 
       if (newlyFilledSelectors.length > 0) {
+        hapticSuccess();
         lastBatchSelectorsRef.current = newlyFilledSelectors;
         setCanUndoBatch(true);
         window.setTimeout(() => setCanUndoBatch(false), 6000);
@@ -1064,6 +1107,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         .replace(/^_|_$/g, '');
       const saveRes = onSaveToMyInfo(key, field.label, rawValue);
       if (saveRes.conflict) {
+        hapticWarning();
         appendFieldChatMsg(field.selector, {
           role: 'assistant',
           text: `Heads up! You already have "${saveRes.conflict.existingLabel}" saved on your phone. To keep it safe, I saved your new one as "${saveRes.conflict.datedLabel}".`,
@@ -1106,12 +1150,13 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         return;
       }
     }
+    hapticSuccess();
     setToastMsg('🎉 Every box on this form is filled!');
     window.setTimeout(() => setToastMsg(null), 2800);
   };
 
   const showActiveFieldOnForm = () => {
-    setActivePane('form');
+    switchPane('form');
     const field = allFields[activeIdx];
     const root = getFormRoot();
     if (field && root) {
@@ -1123,12 +1168,13 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   };
 
   const goToSubmitButton = () => {
-    setActivePane('form');
+    switchPane('form');
     const root = getFormRoot();
     if (root) {
       window.setTimeout(() => {
         const found = scrollAndHighlightSubmitButton(root);
         if (found) {
+          hapticSuccess();
           setToastMsg('Ready to submit — tap the green-highlighted button!');
           window.setTimeout(() => setToastMsg(null), 3200);
         }
@@ -1216,6 +1262,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             res.save_entry.category || 'custom'
           );
           if (saveRes.conflict) {
+            hapticWarning();
             conflict = saveRes.conflict;
           } else {
             savedLabel = saveRes.savedEntry.label;
@@ -1263,70 +1310,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       ...prev,
       [selector]: (prev[selector] ?? []).map((m) => (m.id === msgId ? updater(m) : m)),
     }));
-  };
-
-  // Live finger-following horizontal swipe handlers (with edge rubber-banding & zoom-pan safety)
-  const handleSwipeStart = (e: React.PointerEvent) => {
-    const target = e.target as HTMLElement | null;
-    if (target?.closest?.('.h-scroll-strip, input, textarea, select, [data-no-swipe]')) {
-      swipeStartRef.current = null;
-      return;
-    }
-    if (activePane === 'form' && pageZoom < 1) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const nearRightEdge = e.clientX >= rect.right - 44;
-      if (!nearRightEdge) {
-        swipeStartRef.current = null;
-        return;
-      }
-    }
-    swipeStartRef.current = { x: e.clientX, y: e.clientY };
-  };
-
-  const handleSwipeMove = (e: React.PointerEvent) => {
-    const start = swipeStartRef.current;
-    if (!start) return;
-    const dx = e.clientX - start.x;
-    const dy = e.clientY - start.y;
-
-    if (!start.locked) {
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-      start.locked = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'h' : 'v';
-      if (start.locked === 'h') setIsDraggingPane(true);
-    }
-
-    if (start.locked !== 'h') return;
-
-    // Gentle rubber-band resistance if pulling past an edge
-    const pullingPastEdge =
-      (activePane === 'form' && dx > 0) || (activePane === 'assistant' && dx < 0);
-    const damped = pullingPastEdge ? dx * 0.24 : dx;
-    setDragOffsetX(damped);
-  };
-
-  const finishSwipe = (endX?: number) => {
-    const start = swipeStartRef.current;
-    swipeStartRef.current = null;
-    const wasHorizontal = start?.locked === 'h';
-    const rawDx = start && typeof endX === 'number' ? endX - start.x : dragOffsetX;
-
-    setIsDraggingPane(false);
-    setDragOffsetX(0);
-
-    if (!start || !wasHorizontal) return;
-    if (rawDx < -48 && activePane === 'form') {
-      setActivePane('assistant');
-    } else if (rawDx > 48 && activePane === 'assistant') {
-      setActivePane('form');
-    }
-  };
-
-  const handleSwipeEnd = (e: React.PointerEvent) => {
-    finishSwipe(e.clientX);
-  };
-
-  const handleSwipeCancel = () => {
-    finishSwipe();
   };
 
   const mappingBySelector = new Map(appliedMappings.map((m) => [m.selector, m]));
@@ -1532,23 +1515,25 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   };
 
   const isImmersive = fullScreen && activePane === 'form';
+  const hidePagerForKeyboard = isKeyboardOpen && activePane === 'assistant';
 
   return (
     <div
       className={`workspace-screen ${isImmersive ? 'immersive-fullscreen' : ''}`}
       style={{ padding: isImmersive ? 0 : '4px 0 0', gap: 0 }}
     >
-      {/* Top Sliding Segmented Pager Bar (Hidden in Immersive Full Screen) */}
-      {!isImmersive && (
+      {/* Top Sliding Segmented Pager Bar (Hidden in Immersive Full Screen or Keyboard-Compact Assistant) */}
+      {!isImmersive && !hidePagerForKeyboard && (
         <div className="horizontal-pager-bar">
           <div className={`pager-segmented-track ${activePane === 'assistant' ? 'right' : ''}`}>
             <span className="pager-slider-thumb" aria-hidden="true" />
             <button
               type="button"
               className={`pager-pill ${activePane === 'form' ? 'active' : ''}`}
-              onClick={() => setActivePane('form')}
+              data-haptic="custom"
+              onClick={() => switchPane('form')}
             >
-              <FileText size={13} />
+              <FileText size={14} />
               <span>
                 Form {totalFields > 0 ? `(${filledCount}/${totalFields})` : ''}
               </span>
@@ -1556,9 +1541,10 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             <button
               type="button"
               className={`pager-pill ${activePane === 'assistant' ? 'active' : ''}`}
-              onClick={() => setActivePane('assistant')}
+              data-haptic="custom"
+              onClick={() => switchPane('assistant')}
             >
-              <Sparkles size={13} />
+              <Sparkles size={14} />
               <span>
                 FormFilla
                 {currentField
@@ -1572,40 +1558,23 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Horizontal 2-Pane Swipe Viewport */}
-      <div
-        className="horizontal-viewport"
-        onPointerDown={handleSwipeStart}
-        onPointerMove={handleSwipeMove}
-        onPointerUp={handleSwipeEnd}
-        onPointerCancel={handleSwipeCancel}
-      >
+      {/* Horizontal 2-Pane Sliding Viewport (No Fighting Drag-Panning — Crisp Animated Transitions) */}
+      <div className="horizontal-viewport">
         {toastMsg && (
           <div className="floating-toast">
             <span>{toastMsg}</span>
             <button
               type="button"
               className="mini-icon-btn"
-              style={{ color: '#cbd5e1', padding: 2 }}
+              style={{ color: '#cbd5e1' }}
               onClick={() => setToastMsg(null)}
             >
-              <X size={13} />
+              <X size={15} />
             </button>
           </div>
         )}
 
-        <div
-          className={`horizontal-track ${activePane === 'assistant' ? 'show-assistant' : ''} ${
-            isDraggingPane ? 'dragging' : ''
-          }`}
-          style={
-            dragOffsetX !== 0
-              ? {
-                  transform: `translate3d(calc(${activePane === 'assistant' ? '-50%' : '0%'} + ${Math.round(dragOffsetX)}px), 0, 0)`,
-                }
-              : undefined
-          }
-        >
+        <div className={`horizontal-track ${activePane === 'assistant' ? 'show-assistant' : ''}`}>
           {/* ==================== PANE 1: 100% FULL-HEIGHT FORM ==================== */}
           <div
             className={`horizontal-pane ${activePane === 'form' ? 'is-active-pane' : 'is-inactive-pane'} ${
@@ -1828,22 +1797,23 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                           setBubbleDismissed(true);
                         }}
                       >
-                        <X size={12} />
+                        <X size={15} />
                       </button>
                     </div>
                     <div className="mascot-speech-actions">
                       <button
                         type="button"
                         className="mascot-speech-cta"
+                        data-haptic="custom"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setActivePane('assistant');
+                          switchPane('assistant');
                         }}
                       >
                         <span>
                           {remainingCount > 0 ? 'Fill the rest' : 'Inspect boxes'}
                         </span>
-                        <ArrowRight size={13} />
+                        <ArrowRight size={14} />
                       </button>
                       {canUndoBatch && (
                         <button
@@ -1854,7 +1824,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                             handleUndoLastBatch();
                           }}
                         >
-                          <RotateCcw size={11} />
+                          <RotateCcw size={12} />
                           <span>Undo</span>
                         </button>
                       )}
@@ -1865,9 +1835,10 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                 <button
                   type="button"
                   className="mascot-head-tab"
+                  data-haptic="custom"
                   aria-label="Open FormFilla Assistant"
-                  title="Tap or swipe left to open FormFilla"
-                  onClick={() => setActivePane('assistant')}
+                  title="Tap to open FormFilla"
+                  onClick={() => switchPane('assistant')}
                 >
                   <span className={`mascot-count-badge ${remainingCount === 0 ? 'done' : ''}`}>
                     {remainingCount > 0 ? remainingCount : '✓'}
@@ -1883,18 +1854,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             className={`horizontal-pane ${activePane === 'assistant' ? 'is-active-pane' : 'is-inactive-pane'}`}
           >
             <div className="assistant-shell">
-              {/* Left-edge peek handle back to Form */}
-              <button
-                type="button"
-                className="left-form-edge-handle"
-                aria-label="Back to Form"
-                title="Swipe right or tap to see Form"
-                onClick={() => setActivePane('form')}
-              >
-                ← FORM
-              </button>
-
-              <div className="assistant-column">
+              <div className={`assistant-column ${isKeyboardOpen ? 'keyboard-compact' : ''}`}>
                 {/* Top Auto-Centering Paint-by-Numbers Bubble Strip */}
                 {totalFields > 0 && (
                   <div className="number-strip-bar">
@@ -1904,7 +1864,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                       aria-label="Previous box"
                       onClick={() => selectFieldIndex(activeIdx - 1, undefined, undefined, false)}
                     >
-                      <ChevronLeft size={14} />
+                      <ChevronLeft size={16} />
                     </button>
 
                     <div ref={bubbleStripRef} className="h-scroll-strip" style={{ flex: 1 }}>
@@ -1929,7 +1889,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                             onClick={() => selectFieldIndex(idx, undefined, undefined, false)}
                           >
                             <span>#{idx + 1}</span>
-                            {m ? <Check size={11} /> : null}
+                            {m ? <Check size={12} /> : null}
                           </button>
                         );
                       })}
@@ -1941,21 +1901,21 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                       aria-label="Next box"
                       onClick={() => selectFieldIndex(activeIdx + 1, undefined, undefined, false)}
                     >
-                      <ChevronRight size={14} />
+                      <ChevronRight size={16} />
                     </button>
                   </div>
                 )}
 
-                {/* Calm, Single-Focus Question Card */}
-                <div className="question-story-card">
+                {/* Calm, Single-Focus Scrollable Question Card */}
+                <div className={`question-story-card ${isKeyboardOpen ? 'keyboard-open' : ''}`}>
                   {totalFields === 0 ? (
                     <div style={{ textAlign: 'center', padding: '28px 12px', color: '#64748b' }}>
                       <FormFillaMascot size={56} mood="idle" />
                       <p style={{ fontWeight: 700, color: '#0f172a', margin: '10px 0 4px' }}>
                         Waiting for form boxes…
                       </p>
-                      <p style={{ fontSize: '0.8rem', margin: 0 }}>
-                        Swipe right to the Form tab and tap Fill when your form is visible.
+                      <p style={{ fontSize: '0.82rem', margin: 0 }}>
+                        Tap the Form tab above and press Fill when your form is visible.
                       </p>
                     </div>
                   ) : (
@@ -1974,7 +1934,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                         </div>
                       )}
 
-                      {/* Pinned Main Question Bubble (Mascot inside Header + Chat Left Indent) */}
+                      {/* Main Question Bubble (Pinned normally, un-pins cleanly when keyboard is open) */}
                       {currentField && guidance && (
                         <>
                           <div
@@ -2006,8 +1966,8 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                             </div>
                           </div>
 
-                          {/* Scrollable Per-Field Mini-Chat + AI Suggestions */}
-                          <div className="field-chat-thread" data-no-swipe="true">
+                          {/* Per-Field Mini-Chat + AI Suggestions */}
+                          <div className="field-chat-thread">
                             {activeFieldMessages.length === 0 ? (
                               <div className="field-quick-suggest-row">
                                 <button
@@ -2353,11 +2313,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
                 {/* Dedicated ✨ Ask FormFilla AI Bar */}
                 <form
-                  className="ask-formfilla-bar"
+                  className={`ask-formfilla-bar ${isAskingAi ? 'is-thinking-aura' : ''}`}
                   onSubmit={(e) => void handleAskFormFillaSubmit(e)}
                 >
                   <span className="ask-formfilla-badge">
-                    <Sparkles size={12} />
+                    <Sparkles size={13} />
                     <span>Ask</span>
                   </span>
                   <input
@@ -2375,12 +2335,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                   />
                   <button
                     type="submit"
-                    className="composer-send-btn"
+                    className="composer-send-btn ask-send-btn"
                     disabled={!askText.trim() || isAskingAi}
                     aria-label="Ask FormFilla"
-                    style={{ width: 32, height: 32 }}
                   >
-                    <Send size={14} />
+                    <Send size={16} />
                   </button>
                 </form>
               </div>

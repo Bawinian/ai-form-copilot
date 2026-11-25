@@ -1,7 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { initMaterialRippleEngine } from './services/androidFeel';
 import './index.css';
+
+initMaterialRippleEngine();
 
 function reportClientError(payload: Record<string, unknown>) {
   if (!import.meta.env.DEV) return;

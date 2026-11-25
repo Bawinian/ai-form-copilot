@@ -569,9 +569,9 @@ export function scrollAndHighlightField(root: ParentNode, selector: string): boo
     el.style.scrollMarginTop = '56px';
     el.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
   }
-  el.style.outline = '2.5px solid #4F46E5';
-  el.style.outlineOffset = '2px';
-  el.style.boxShadow = '0 0 0 5px rgba(79, 70, 229, 0.22)';
+  el.style.outline = '1.5px solid rgba(15, 23, 42, 0.28)';
+  el.style.outlineOffset = '1px';
+  el.style.boxShadow = '0 0 0 3px rgba(15, 23, 42, 0.06)';
 
   return true;
 }

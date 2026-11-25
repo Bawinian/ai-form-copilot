@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   ArrowLeft,
   Lock,
@@ -18,7 +20,13 @@ import {
   SubjectCardWorkspace,
   type WorkspaceFormSnapshot,
 } from './components/SubjectCardWorkspace';
-import { routeChatMessage } from './services/chatRouter';
+import {
+  hapticSnap,
+  hapticSuccess,
+  initAndroidStatusBar,
+  syncFullScreenStatusBar,
+} from './services/androidFeel';
+import { routeChatMessage, type ProposedAction } from './services/chatRouter';
 import { buildStructuredFollowUp, isSecureField } from './services/piiGuard';
 import {
   clearThreads,
@@ -61,10 +69,33 @@ export const App: React.FC = () => {
   const [autoFillOnOpen, setAutoFillOnOpen] = useState(false);
   const workspaceSnapshotsRef = useRef<Record<string, WorkspaceFormSnapshot>>({});
   const lastNotifiedSummaryRef = useRef<Record<string, string>>({});
+  const backFromAssistantRef = useRef<(() => boolean) | null>(null);
+  const androidBackHandlerRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     saveThreads(threads);
   }, [threads]);
+
+  useEffect(() => {
+    initAndroidStatusBar();
+  }, []);
+
+  useEffect(() => {
+    syncFullScreenStatusBar(screen === 'subject_card' && isFormFullScreen);
+  }, [screen, isFormFullScreen]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    void CapacitorApp.addListener('backButton', () => {
+      androidBackHandlerRef.current();
+    }).then((h) => {
+      handle = h;
+    });
+    return () => {
+      void handle?.remove();
+    };
+  }, []);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
 
@@ -331,6 +362,8 @@ export const App: React.FC = () => {
             quickFillLabel: result.quickFillLabel,
             savedItems: result.save_to_info,
             suggestedChips: result.suggested_chips,
+            proposedAction: result.proposed_action,
+            proposedActionStatus: result.proposed_action ? 'pending' : undefined,
           },
         ],
       }));
@@ -341,6 +374,70 @@ export const App: React.FC = () => {
     } finally {
       setIsThinking(false);
     }
+  };
+
+  const handleApproveAction = (msgId: string, action: ProposedAction) => {
+    const threadId = activeThread.id;
+
+    if (action.type === 'create_form_link') {
+      const domain =
+        action.domain || action.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+      const isDemo = domain.includes('innovators.org/fellowship');
+      const title =
+        action.title || (isDemo ? 'Future Innovators Fellowship' : domain.split('/')[0]);
+
+      hapticSuccess();
+      updateThread(threadId, (t) => ({
+        ...t,
+        title: t.title === 'New Chat' ? title.slice(0, 32) : t.title,
+        activeCard: {
+          title,
+          domain,
+          url: isDemo ? undefined : action.url,
+          filledCount: 0,
+          totalCount: 0,
+        },
+        messages: [
+          ...t.messages.map((m) =>
+            m.id === msgId ? { ...m, proposedActionStatus: 'approved' as const } : m
+          ),
+          {
+            id: `${Date.now()}-${Math.random()}`,
+            role: 'assistant',
+            text: `Your link is ready! Tap it to open ${domain}, or tap below to fill it right away.`,
+            linkPreview: { title, domain },
+            ctaLabel: 'Open Link',
+            quickFillLabel: 'Fill my form right now',
+          },
+        ],
+      }));
+      return;
+    }
+
+    updateThread(threadId, (t) => ({
+      ...t,
+      messages: t.messages.map((m) =>
+        m.id === msgId ? { ...m, proposedActionStatus: 'approved' as const } : m
+      ),
+    }));
+
+    if (action.type === 'open_active_form') {
+      if (activeThread.activeCard) {
+        handleOpenSubjectCard(Boolean(action.auto_fill));
+      }
+    } else if (action.type === 'open_my_info') {
+      setReturnToFormFromInfo(false);
+      setScreen('my_info');
+    }
+  };
+
+  const handleDeclineAction = (msgId: string) => {
+    updateThread(activeThread.id, (t) => ({
+      ...t,
+      messages: t.messages.map((m) =>
+        m.id === msgId ? { ...m, proposedActionStatus: 'declined' as const } : m
+      ),
+    }));
   };
 
   const handleUploadScreenshot = (file: File) => {
@@ -399,6 +496,39 @@ export const App: React.FC = () => {
     setThreads([freshSeed]);
     setActiveThreadId(freshSeed.id);
     setScreen('chat');
+  };
+
+  // Hierarchical Android hardware Back button / edge-swipe handler
+  androidBackHandlerRef.current = () => {
+    if (drawerOpen) {
+      hapticSnap();
+      setDrawerOpen(false);
+      return;
+    }
+    if (screen === 'my_info' || screen === 'settings') {
+      hapticSnap();
+      if (screen === 'my_info' && returnToFormFromInfo && activeThread.activeCard) {
+        setReturnToFormFromInfo(false);
+        setScreen('subject_card');
+      } else {
+        setScreen('chat');
+      }
+      return;
+    }
+    if (screen === 'subject_card' && isFormFullScreen) {
+      hapticSnap();
+      setIsFormFullScreen(false);
+      return;
+    }
+    if (screen === 'subject_card') {
+      if (backFromAssistantRef.current?.()) {
+        return;
+      }
+      hapticSnap();
+      handleExitSubjectCard();
+      return;
+    }
+    void CapacitorApp.minimizeApp().catch(() => {});
   };
 
   return (
@@ -503,6 +633,8 @@ export const App: React.FC = () => {
           onSubmitSecureEntries={handleSubmitSecureEntries}
           onOpenSubjectCard={handleOpenSubjectCard}
           onUploadScreenshot={handleUploadScreenshot}
+          onApproveAction={handleApproveAction}
+          onDeclineAction={handleDeclineAction}
         />
       )}
 
@@ -523,6 +655,7 @@ export const App: React.FC = () => {
             autoFillOnOpen={autoFillOnOpen}
             fullScreen={isFormFullScreen}
             onFullScreenChange={setIsFormFullScreen}
+            backFromAssistantRef={backFromAssistantRef}
             vault={vault}
             settings={settings}
             savedFormValues={activeThread.formValues}

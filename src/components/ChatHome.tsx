@@ -14,7 +14,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { SavedInfoItem } from '../services/chatRouter';
+import { hapticSnap, hapticWarning } from '../services/androidFeel';
+import type { ProposedAction, SavedInfoItem } from '../services/chatRouter';
 import { detectSensitivePii } from '../services/piiGuard';
 
 export interface ChatMessage {
@@ -30,6 +31,8 @@ export interface ChatMessage {
   hasSecurePrompt?: boolean;
   savedItems?: SavedInfoItem[];
   suggestedChips?: string[];
+  proposedAction?: ProposedAction;
+  proposedActionStatus?: 'pending' | 'approved' | 'declined';
 }
 
 export interface ActiveSubjectCard {
@@ -57,6 +60,8 @@ interface ChatHomeProps {
   onSubmitSecureEntries: (entries: SecureEntryInput[]) => void;
   onOpenSubjectCard: (autoFill?: boolean) => void;
   onUploadScreenshot: (file: File) => void;
+  onApproveAction: (msgId: string, action: ProposedAction) => void;
+  onDeclineAction: (msgId: string) => void;
 }
 
 export const ChatHome: React.FC<ChatHomeProps> = ({
@@ -70,6 +75,8 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
   onSubmitSecureEntries,
   onOpenSubjectCard,
   onUploadScreenshot,
+  onApproveAction,
+  onDeclineAction,
 }) => {
   const safeDraft = draft ?? '';
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -108,6 +115,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
     // On-device PII guardrail before sending normal chat text to AI
     const pii = detectSensitivePii(trimmed);
     if (pii.isSuspicious) {
+      hapticWarning();
       setPiiWarning({ text: trimmed, reasons: pii.reasons });
       return;
     }
@@ -158,8 +166,16 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
     onSendMessage(chip);
   };
 
+  const handleApproveCardAction = (msgId: string, action: ProposedAction) => {
+    hapticSnap();
+    if (action.type === 'open_secure_mode') {
+      openSecureMode(action.labels?.[0]);
+    }
+    onApproveAction(msgId, action);
+  };
+
   return (
-    <div className="chat-screen">
+    <div className="chat-screen screen-enter">
       {/* Docked mini-card when a link/form is active */}
       {activeCard && (
         <div
@@ -259,6 +275,71 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                         <Check size={12} /> Saved {item.label}: {item.value}
                       </span>
                     ))}
+                  </div>
+                )}
+
+                {msg.proposedAction && (
+                  <div className="action-approval-card">
+                    <div className="action-approval-head">
+                      <Sparkles size={13} />
+                      <span>FormBuddy requests approval</span>
+                    </div>
+                    <div className="action-approval-detail">
+                      {msg.proposedAction.type === 'create_form_link' ? (
+                        <>
+                          <strong>Create clickable form link</strong>
+                          <span className="action-approval-url">
+                            {msg.proposedAction.domain || msg.proposedAction.url}
+                          </span>
+                        </>
+                      ) : msg.proposedAction.type === 'open_active_form' ? (
+                        <strong>
+                          {msg.proposedAction.auto_fill
+                            ? 'Open & auto-fill your active form'
+                            : 'Open your active form'}
+                        </strong>
+                      ) : msg.proposedAction.type === 'open_my_info' ? (
+                        <strong>Open your saved My Info vault</strong>
+                      ) : (
+                        <strong>Open on-device Secure Input Mode</strong>
+                      )}
+                    </div>
+
+                    {msg.proposedActionStatus === 'approved' ? (
+                      <div className="action-approval-status approved">
+                        <Check size={13} />
+                        <span>Approved</span>
+                      </div>
+                    ) : msg.proposedActionStatus === 'declined' ? (
+                      <div className="action-approval-status declined">
+                        <X size={13} />
+                        <span>Cancelled</span>
+                      </div>
+                    ) : (
+                      <div className="action-approval-btns">
+                        <button
+                          type="button"
+                          className="action-approval-btn approve"
+                          data-haptic="custom"
+                          onClick={() => handleApproveCardAction(msg.id, msg.proposedAction!)}
+                        >
+                          <Check size={15} style={{ flexShrink: 0 }} />
+                          <span>
+                            {msg.proposedAction.type === 'open_secure_mode'
+                              ? 'Open Secure'
+                              : 'Approve'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="action-approval-btn decline"
+                          onClick={() => onDeclineAction(msg.id)}
+                        >
+                          <X size={15} style={{ flexShrink: 0 }} />
+                          <span>Decline</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
