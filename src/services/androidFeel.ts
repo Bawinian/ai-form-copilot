@@ -108,45 +108,39 @@ const RIPPLE_TARGET_SELECTOR = [
   '.snackbar-undo-btn',
 ].join(', ');
 
+const DARK_SURFACE_RE =
+  /\b(formbuddy-fab|card-cta-btn|new-chat-btn|composer-send-btn|simple-next-btn|celebrate-btn|fullscreen-exit-pill|mascot-speech-cta|buddy-primary-pill|btn-manual-submit|secure-submit-btn|info-confirm-delete-btn|snackbar-undo-btn)\b/;
+
+/**
+ * Fast O(1) class-based contrast check (avoids expensive getComputedStyle on pointerdown).
+ */
 function isDarkOrVibrantSurface(el: HTMLElement): boolean {
-  const cls = el.className && typeof el.className === 'string' ? el.className : '';
-  if (
-    /\b(formbuddy-fab|card-cta-btn|new-chat-btn|composer-send-btn|simple-next-btn|celebrate-btn|fullscreen-exit-pill|mascot-speech-cta|buddy-primary-pill|btn-manual-submit|secure-submit-btn|pii-btn\s+primary)\b/.test(
-      cls
-    )
-  ) {
-    return true;
-  }
+  const cls = typeof el.className === 'string' ? el.className : '';
+  if (DARK_SURFACE_RE.test(cls)) return true;
   if (cls.includes('pager-pill') && cls.includes('active')) return true;
   if (cls.includes('number-bubble-pill') && cls.includes('active')) return true;
   if (cls.includes('conflict-btn') && cls.includes('replace')) return true;
   if (cls.includes('action-approval-btn') && cls.includes('approve')) return true;
-
-  try {
-    const bg = window.getComputedStyle(el).backgroundColor;
-    const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
-    if (!match) return false;
-    const alpha = match[4] !== undefined ? parseFloat(match[4]) : 1;
-    if (alpha < 0.25) return false;
-    const r = Number(match[1]);
-    const g = Number(match[2]);
-    const b = Number(match[3]);
-    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return luminance < 0.58;
-  } catch {
-    return false;
-  }
+  if (cls.includes('pii-btn') && cls.includes('primary')) return true;
+  return false;
 }
 
 let rippleInitialized = false;
+let prefersReducedMotionCache: boolean | null = null;
 
 /**
- * Global Material 3 Expressive Ink Ripple Engine.
- * Attaches a single lightweight capture listener at document level — zero per-button boilerplate.
+ * Zero-Reflow Global Material 3 Expressive Ink Ripple Engine.
+ * Uses pure GPU CSS @keyframes (no forced offsetWidth flush, no getComputedStyle on hot path).
  */
 export function initMaterialRippleEngine(): void {
   if (rippleInitialized || typeof document === 'undefined') return;
   rippleInitialized = true;
+
+  const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  prefersReducedMotionCache = Boolean(mq?.matches);
+  mq?.addEventListener?.('change', (ev) => {
+    prefersReducedMotionCache = ev.matches;
+  });
 
   document.addEventListener(
     'pointerdown',
@@ -155,7 +149,6 @@ export function initMaterialRippleEngine(): void {
       const rawTarget = e.target as HTMLElement | null;
       if (!rawTarget || typeof rawTarget.closest !== 'function') return;
 
-      // Never hijack text inputs/selects
       if (rawTarget.closest('input, textarea, select, [data-no-ripple]')) return;
 
       const host = rawTarget.closest<HTMLElement>(RIPPLE_TARGET_SELECTOR);
@@ -163,41 +156,32 @@ export function initMaterialRippleEngine(): void {
       if (host.hasAttribute('disabled') || host.getAttribute('aria-disabled') === 'true') return;
       if (host.hasAttribute('data-no-ripple')) return;
 
-      // Subtle tactile click feedback unless button handles its own semantic haptic
       if (host.getAttribute('data-haptic') !== 'custom') {
         hapticTap();
       }
 
-      // Skip animation if user prefers reduced motion
-      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+      if (prefersReducedMotionCache) return;
 
       const rect = host.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
 
-      const computedPos = window.getComputedStyle(host).position;
-      if (computedPos === 'static') {
-        host.classList.add('m3-ripple-relative');
+      // Only measure position once per element lifetime; never force layout on repeat taps
+      if (!host.dataset.m3RippleReady) {
+        host.dataset.m3RippleReady = '1';
+        const pos = window.getComputedStyle(host).position;
+        if (pos === 'static') host.classList.add('m3-ripple-relative');
+        host.classList.add('m3-ripple-host');
       }
-      host.classList.add('m3-ripple-host');
 
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      const maxX = Math.max(x, rect.width - x);
-      const maxY = Math.max(y, rect.height - y);
-      const radius = Math.hypot(maxX, maxY);
+      const radius = Math.hypot(Math.max(x, rect.width - x), Math.max(y, rect.height - y));
       const size = Math.max(24, Math.ceil(radius * 2));
 
       const wave = document.createElement('span');
       wave.className = `m3-ripple ${isDarkOrVibrantSurface(host) ? 'm3-ripple-light' : 'm3-ripple-dark'}`;
-      wave.style.width = `${size}px`;
-      wave.style.height = `${size}px`;
-      wave.style.left = `${x - size / 2}px`;
-      wave.style.top = `${y - size / 2}px`;
+      wave.style.cssText = `width:${size}px;height:${size}px;left:${x - size / 2}px;top:${y - size / 2}px;`;
       host.appendChild(wave);
-
-      // Force layout so the scale(0 -> 1) transition fires smoothly
-      void wave.offsetWidth;
-      wave.classList.add('m3-ripple-expand');
 
       let released = false;
       const release = () => {
@@ -210,14 +194,13 @@ export function initMaterialRippleEngine(): void {
         wave.classList.add('m3-ripple-fade');
         window.setTimeout(() => {
           wave.remove();
-        }, 360);
+        }, 280);
       };
 
       window.addEventListener('pointerup', release, true);
       window.addEventListener('pointercancel', release, true);
       host.addEventListener('pointerleave', release, { passive: true });
-      // Hard safety cleanup in case pointerup never fires
-      window.setTimeout(release, 650);
+      window.setTimeout(release, 550);
     },
     true
   );

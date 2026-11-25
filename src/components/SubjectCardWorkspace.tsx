@@ -78,6 +78,7 @@ interface FieldChatMessage {
 }
 
 interface SubjectCardWorkspaceProps {
+  isActive?: boolean;
   threadId: string;
   domain: string;
   url?: string;
@@ -143,6 +144,7 @@ function looksLikeFillNowCommand(text: string): boolean {
 }
 
 export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
+  isActive = true,
   threadId,
   domain,
   url,
@@ -348,45 +350,68 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     []
   );
 
-  const persistSnapshotFromDom = useCallback((root: ParentNode) => {
-    if (isApplyingRef.current) return;
-    const inputs = Array.from(
-      root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-        'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="file"]), textarea, select'
-      )
-    );
-    const snapshot: Record<string, { value: string; isAi: boolean }> = {};
-    for (const el of inputs) {
-      const selector = getElementSelector(el);
-      if (!selector) continue;
-      const isCheckable =
-        el.tagName.toUpperCase() === 'INPUT' &&
-        ['checkbox', 'radio'].includes((el as HTMLInputElement).type.toLowerCase());
-      if (isCheckable) {
-        if ((el as HTMLInputElement).checked) {
-          snapshot[selector] = { value: el.value || 'true', isAi: el.dataset.copilotStatus === 'ai' };
-        }
-      } else if (el.value.trim()) {
-        snapshot[selector] = {
-          value: el.value,
-          isAi: el.dataset.copilotStatus === 'ai',
-        };
-      }
-    }
-    onFormValuesChangeRef.current(snapshot);
+  const persistTimerRef = useRef<number | null>(null);
+  const lastEmittedFormValuesRef = useRef<Record<string, { value: string; isAi: boolean }> | null>(null);
+  const lastSyncedVaultRef = useRef<VaultEntry[]>(vault);
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current) window.clearTimeout(persistTimerRef.current);
+    };
   }, []);
 
-  // Keep badges and focused-input pill in sync whenever fields, mappings, focus, or layout change
+  const persistSnapshotFromDom = useCallback((root: ParentNode) => {
+    if (isApplyingRef.current) return;
+    if (persistTimerRef.current) window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      if (isApplyingRef.current) return;
+      const inputs = Array.from(
+        root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+          'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="file"]), textarea, select'
+        )
+      );
+      const snapshot: Record<string, { value: string; isAi: boolean }> = {};
+      for (const el of inputs) {
+        const selector = getElementSelector(el);
+        if (!selector) continue;
+        const isCheckable =
+          el.tagName.toUpperCase() === 'INPUT' &&
+          ['checkbox', 'radio'].includes((el as HTMLInputElement).type.toLowerCase());
+        if (isCheckable) {
+          if ((el as HTMLInputElement).checked) {
+            snapshot[selector] = { value: el.value || 'true', isAi: el.dataset.copilotStatus === 'ai' };
+          }
+        } else if (el.value.trim()) {
+          snapshot[selector] = {
+            value: el.value,
+            isAi: el.dataset.copilotStatus === 'ai',
+          };
+        }
+      }
+      lastEmittedFormValuesRef.current = snapshot;
+      onFormValuesChangeRef.current(snapshot);
+    }, 320);
+  }, []);
+
+  // Keep badges and focused-input pill in sync ONLY when the Form pane is actually visible
   useEffect(() => {
     if (activePane === 'assistant' && focusedSelector !== null) {
       setFocusedSelector(null);
       focusedSelectorRef.current = null;
     }
+    if (!isActive || activePane !== 'form') return;
+
+    let rafId = 0;
     const syncNow = () => {
-      const root = getFormRoot();
-      if (!root || allFieldsRef.current.length === 0) return;
-      const selectedSelector = allFieldsRef.current[activeIdxRef.current]?.selector ?? null;
-      refreshBadges(root, allFieldsRef.current, appliedMappingsRef.current, selectedSelector);
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const root = getFormRoot();
+        if (!root || allFieldsRef.current.length === 0) return;
+        const selectedSelector = allFieldsRef.current[activeIdxRef.current]?.selector ?? null;
+        refreshBadges(root, allFieldsRef.current, appliedMappingsRef.current, selectedSelector);
+      });
     };
     syncNow();
     const timer = window.setTimeout(syncNow, 260);
@@ -400,11 +425,13 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     }
 
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       window.clearTimeout(timer);
       window.removeEventListener('resize', syncNow);
       ro?.disconnect();
     };
   }, [
+    isActive,
     allFields,
     appliedMappings,
     activeIdx,
@@ -985,11 +1012,19 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     }
   };
 
-  // Sync updated vault values & savedFormValues from chat (e.g. numbered chat replies or Secure Mode)
+  // Sync updated vault values & savedFormValues from chat (ignoring our own DOM persist echoes!)
   useEffect(() => {
+    const isOwnEcho =
+      savedFormValues === lastEmittedFormValuesRef.current &&
+      vault === lastSyncedVaultRef.current;
+    if (isOwnEcho) return;
+    const vaultChanged = vault !== lastSyncedVaultRef.current;
+    lastSyncedVaultRef.current = vault;
+
     const root = getFormRoot();
     if (!root) return;
-    const scraped = scrapeFormFields(root);
+    const scraped =
+      allFieldsRef.current.length > 0 ? allFieldsRef.current : scrapeFormFields(root);
     if (scraped.length === 0) return;
 
     let changed = false;
@@ -1018,7 +1053,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         }
       }
 
-      if (hasAttemptedFill) {
+      if (hasAttemptedFill && vaultChanged) {
         const layer1 = runLayer1Matcher(scraped, vault);
         const hydrated = hydrateFieldMappings(layer1.matched, vault, scraped, 'layer1');
         for (const item of hydrated) {

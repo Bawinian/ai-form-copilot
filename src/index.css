@@ -64,8 +64,7 @@ body,
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
-  background: rgba(244, 242, 238, 0.92);
-  backdrop-filter: blur(10px);
+  background: var(--canvas);
   z-index: 20;
   flex-shrink: 0;
 }
@@ -113,8 +112,7 @@ body,
 .drawer-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(2px);
+  background: rgba(15, 23, 42, 0.36);
   z-index: 40;
   display: flex;
 }
@@ -1168,11 +1166,7 @@ body,
   height: 100%;
   will-change: transform;
   transform: translate3d(0, 0, 0);
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.horizontal-track.dragging {
-  transition: none;
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .horizontal-track.show-assistant {
@@ -1187,19 +1181,12 @@ body,
   flex-direction: column;
   position: relative;
   min-height: 0;
-  transition:
-    opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  contain: layout style;
 }
 
-.horizontal-pane.is-active-pane {
-  opacity: 1;
-  transform: scale(1);
-}
-
+.horizontal-pane.is-active-pane,
 .horizontal-pane.is-inactive-pane {
-  opacity: 0.7;
-  transform: scale(0.975);
+  opacity: 1;
 }
 
 /* Fix long URLs pushing header buttons off right edge */
@@ -1246,8 +1233,7 @@ body,
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(15, 23, 42, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.86);
   color: #ffffff;
   font-size: 0.72rem;
   font-weight: 800;
@@ -2621,6 +2607,15 @@ button:focus:not(:focus-visible),
   isolation: isolate;
 }
 
+@keyframes m3RippleIn {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
 .m3-ripple {
   position: absolute;
   border-radius: 50%;
@@ -2628,9 +2623,8 @@ button:focus:not(:focus-visible),
   transform: scale(0);
   opacity: 0.92;
   will-change: transform, opacity;
-  transition:
-    transform 420ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 320ms ease;
+  animation: m3RippleIn 360ms cubic-bezier(0.2, 0, 0, 1) forwards;
+  transition: opacity 260ms ease;
   z-index: 0;
 }
 
@@ -2652,10 +2646,6 @@ button:focus:not(:focus-visible),
   );
 }
 
-.m3-ripple.m3-ripple-expand {
-  transform: scale(1);
-}
-
 .m3-ripple.m3-ripple-fade {
   opacity: 0;
 }
@@ -2672,7 +2662,7 @@ button:focus:not(:focus-visible),
   min-height: 44px;
   padding: 8px 12px;
   border-radius: 12px;
-  transition: transform 0.14s ease, background-color 0.16s ease;
+  transition: transform 0.12s ease, background-color 0.14s ease;
 }
 
 .top-left-btn:active {
@@ -2692,7 +2682,7 @@ button:focus:not(:focus-visible),
   height: auto;
   padding: 0 8px;
   border-radius: 12px;
-  transition: transform 0.14s ease, background-color 0.16s ease;
+  transition: transform 0.12s ease, background-color 0.14s ease;
 }
 
 .mini-icon-btn:active {
@@ -2709,6 +2699,7 @@ button:focus:not(:focus-visible),
   bottom: 4px;
   left: 4px;
   width: calc(50% - 4px);
+  transition: transform 240ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .pager-pill {
@@ -2842,55 +2833,38 @@ button:focus:not(:focus-visible),
 }
 
 .ask-formfilla-bar {
+  position: relative;
   margin-bottom: env(safe-area-inset-bottom);
   padding: 6px 6px 6px 10px;
-  transition: box-shadow 0.25s ease, border-color 0.25s ease;
 }
 
-/* 6. Living FormFilla AI Aura & Expressive Android Motion */
-@keyframes aiAuraGlow {
-  0% {
-    border-color: #4f46e5;
-    box-shadow:
-      0 0 0 2px rgba(79, 70, 229, 0.24),
-      0 8px 24px rgba(79, 70, 229, 0.26);
-  }
-  50% {
-    border-color: #8b5cf6;
-    box-shadow:
-      0 0 0 4px rgba(139, 92, 246, 0.28),
-      0 10px 28px rgba(6, 182, 212, 0.28);
-  }
-  100% {
-    border-color: #4f46e5;
-    box-shadow:
-      0 0 0 2px rgba(79, 70, 229, 0.24),
-      0 8px 24px rgba(79, 70, 229, 0.26);
-  }
-}
-
-.ask-formfilla-bar.is-thinking-aura {
-  animation: aiAuraGlow 1.6s ease-in-out infinite;
-}
-
-@keyframes fabSoftAura {
+/* 6. GPU-Composited AI Aura & Crisp Android Motion (Zero CPU box-shadow repaints!) */
+@keyframes aiAuraOpacity {
   0%,
   100% {
-    box-shadow:
-      0 10px 26px rgba(79, 70, 229, 0.36),
-      0 0 0 0 rgba(99, 102, 241, 0.28);
+    opacity: 0.35;
   }
   50% {
-    box-shadow:
-      0 14px 32px rgba(79, 70, 229, 0.44),
-      0 0 0 6px rgba(99, 102, 241, 0);
+    opacity: 1;
   }
+}
+
+.ask-formfilla-bar.is-thinking-aura::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  pointer-events: none;
+  border: 2px solid rgba(139, 92, 246, 0.55);
+  box-shadow: 0 0 18px rgba(79, 70, 229, 0.36);
+  will-change: opacity;
+  animation: aiAuraOpacity 1.4s ease-in-out infinite;
 }
 
 .formbuddy-fab {
   min-height: 46px;
   padding: 12px 18px;
-  animation: fabSoftAura 2.8s ease-in-out infinite;
+  box-shadow: 0 10px 24px rgba(79, 70, 229, 0.34);
 }
 
 .formbuddy-fab:active {
@@ -3191,7 +3165,7 @@ button:focus:not(:focus-visible),
   .drawer-backdrop,
   .drawer-panel,
   .screen-enter,
-  .ask-formfilla-bar.is-thinking-aura,
+  .ask-formfilla-bar.is-thinking-aura::after,
   .formbuddy-fab,
   .celebrate-banner,
   .m3-snackbar,

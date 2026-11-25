@@ -78,9 +78,13 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
   onApproveAction,
   onDeclineAction,
 }) => {
-  const safeDraft = draft ?? '';
+  const [localDraft, setLocalDraft] = useState(draft ?? '');
   const endRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setLocalDraft(draft ?? '');
+  }, [draft]);
 
   const [secureMode, setSecureMode] = useState(false);
   const [secureRows, setSecureRows] = useState<Array<{ label: string; value: string }>>([
@@ -109,7 +113,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = safeDraft.trim();
+    const trimmed = localDraft.trim();
     if (!trimmed || isThinking) return;
 
     // On-device PII guardrail before sending normal chat text to AI
@@ -121,8 +125,9 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
     }
 
     setPiiWarning(null);
-    onSendMessage(trimmed);
+    setLocalDraft('');
     onDraftChange('');
+    onSendMessage(trimmed);
   };
 
   const handleSecureSubmit = (e: React.FormEvent) => {
@@ -439,6 +444,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                 className="pii-btn primary"
                 onClick={() => {
                   openSecureMode(piiWarning.reasons[0]);
+                  setLocalDraft('');
                   onDraftChange('');
                 }}
               >
@@ -451,8 +457,9 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                 onClick={() => {
                   const text = piiWarning.text;
                   setPiiWarning(null);
-                  onSendMessage(text);
+                  setLocalDraft('');
                   onDraftChange('');
+                  onSendMessage(text);
                 }}
               >
                 Send anyway
@@ -566,10 +573,13 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
             </button>
             <input
               type="text"
-              value={safeDraft}
+              value={localDraft}
               onChange={(e) => {
-                setPiiWarning(null);
-                onDraftChange(e.target.value);
+                if (piiWarning) setPiiWarning(null);
+                setLocalDraft(e.target.value);
+              }}
+              onBlur={() => {
+                if (localDraft !== draft) onDraftChange(localDraft);
               }}
               placeholder="Paste link, reply with numbers, or type..."
             />
@@ -584,7 +594,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
             <button
               type="submit"
               className="composer-send-btn"
-              disabled={!safeDraft.trim() || isThinking}
+              disabled={!localDraft.trim() || isThinking}
               aria-label="Send message"
             >
               <Send size={16} />

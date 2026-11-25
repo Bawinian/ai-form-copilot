@@ -72,9 +72,25 @@ export const App: React.FC = () => {
   const backFromAssistantRef = useRef<(() => boolean) | null>(null);
   const androidBackHandlerRef = useRef<() => void>(() => {});
 
+  const latestThreadsRef = useRef(threads);
+  latestThreadsRef.current = threads;
+
   useEffect(() => {
-    saveThreads(threads);
+    const timer = window.setTimeout(() => {
+      saveThreads(latestThreadsRef.current);
+    }, 400);
+    return () => window.clearTimeout(timer);
   }, [threads]);
+
+  useEffect(() => {
+    const flush = () => saveThreads(latestThreadsRef.current);
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', flush);
+    };
+  }, []);
 
   useEffect(() => {
     initAndroidStatusBar();
@@ -649,6 +665,7 @@ export const App: React.FC = () => {
         >
           <SubjectCardWorkspace
             key={`${activeThread.id}-${activeThread.activeCard.url ?? 'demo'}`}
+            isActive={screen === 'subject_card'}
             threadId={activeThread.id}
             domain={activeThread.activeCard.domain}
             url={activeThread.activeCard.url}

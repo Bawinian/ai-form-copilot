@@ -14,6 +14,8 @@ export interface FetchExternalFormResult {
 const MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
+const cssCache = new Map<string, string>();
+
 /**
  * Fetches external form HTML for both:
  * - Native Android Capacitor APK: directly via CapacitorHttp (no proxy server, native cookies, zero CORS)
@@ -70,7 +72,7 @@ export async function fetchExternalFormHtml(
   // Strip meta CSP tags that could block srcDoc inline styles/scripts
   html = html.replace(/<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '');
 
-  // Inline external stylesheets natively via CapacitorHttp so full CSS renders in srcDoc
+  // Inline external stylesheets natively via CapacitorHttp (with in-memory cache for multi-step speed!)
   const stylesheetMatches = Array.from(html.matchAll(/<link\b[^>]*>/gi)).filter((m) =>
     /rel=["']?[^"']*stylesheet/i.test(m[0])
   );
@@ -84,6 +86,10 @@ export async function fetchExternalFormHtml(
         if (!rawHref || rawHref.startsWith('data:')) return { tag, replacement: tag };
         try {
           const absUrl = new URL(rawHref, finalUrl).href;
+          const cached = cssCache.get(absUrl);
+          if (cached !== undefined) {
+            return { tag, replacement: cached };
+          }
           const cssRes = await CapacitorHttp.get({
             url: absUrl,
             headers: { 'User-Agent': MOBILE_UA, Accept: 'text/css,*/*;q=0.1' },
@@ -104,10 +110,10 @@ export async function fetchExternalFormHtml(
               }
             }
           );
-          return {
-            tag,
-            replacement: `<style data-proxied-css="${absUrl.replace(/"/g, '&quot;')}">${cssText.replace(/<\/style/gi, '<\\/style')}</style>`,
-          };
+          const styleTag = `<style data-proxied-css="${absUrl.replace(/"/g, '&quot;')}">${cssText.replace(/<\/style/gi, '<\\/style')}</style>`;
+          if (cssCache.size > 40) cssCache.clear();
+          cssCache.set(absUrl, styleTag);
+          return { tag, replacement: styleTag };
         } catch {
           return { tag, replacement: tag };
         }
