@@ -33,6 +33,8 @@ export interface ScrapedField {
   required: boolean;
   currentValue: string;
   options?: string[];
+  selectOptions?: Array<{ value: string; label: string }>;
+  checked?: boolean;
 }
 
 export interface VaultEntry {
