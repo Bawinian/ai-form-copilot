@@ -20,16 +20,24 @@ export interface CoPilotActionResponse {
   field_mappings?: FieldMapping[];
 }
 
+export interface WordLimitHint {
+  min?: number;
+  max?: number;
+}
+
 export interface ScrapedField {
   selector: string;
   id: string;
   name: string;
-  type: string;
-  tagName: 'input' | 'textarea' | 'select';
+  type: string; // text, email, select, textarea, radio_group, checkbox_group, file, contenteditable, aria_radio_group, aria_checkbox_group, aria_listbox, etc.
+  tagName: 'input' | 'textarea' | 'select' | 'contenteditable' | 'aria';
   label: string;
   placeholder: string;
+  helperText?: string;
+  wordLimit?: WordLimitHint;
   autocomplete?: string;
   maxLength?: number;
+  accept?: string;
   required: boolean;
   currentValue: string;
   options?: string[];
@@ -37,6 +45,7 @@ export interface ScrapedField {
   groupName?: string;
   groupChoices?: Array<{ selector: string; value: string; label: string; checked: boolean }>;
   checked?: boolean;
+  isFileUpload?: boolean;
 }
 
 export interface VaultEntry {
@@ -50,7 +59,7 @@ export interface VaultEntry {
 export interface HydratedFieldMapping extends FieldMapping {
   tokenizedValue: string;
   hydratedValue: string;
-  source: 'layer1_vault' | 'layer2_vault' | 'layer2_ai';
+  source: 'layer1_vault' | 'layer2_vault' | 'layer2_ai' | 'manual_file';
   label: string;
 }
 
@@ -59,3 +68,5 @@ export interface AppSettings {
   model: 'deepseek-chat' | 'deepseek-reasoner';
   zeroExposureMode: boolean;
 }
+
+export type PracticeFormId = 'scholarship' | 'internship';

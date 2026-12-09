@@ -173,14 +173,21 @@ function formProxyPlugin(): Plugin {
           });
           storeSetCookies(targetHost, upstream);
           const finalUrl = upstream.url || targetUrl;
-          storeSetCookies(new URL(finalUrl).hostname, upstream);
+          const upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+          if (upstreamCt.includes('application/pdf')) {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/pdf');
+            res.end('');
+            return;
+          }
           let html = await upstream.text();
 
-          // Strip meta CSP tags that could interfere with same-origin dev testing
-          html = html.replace(
-            /<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi,
-            ''
-          );
+          // Strip meta CSP tags + untrusted <script> tags/handlers so srcDoc preview cannot access parent localStorage
+          html = html
+            .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+            .replace(/<script\b[^>]*\/>/gi, '')
+            .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+            .replace(/<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '');
 
           // DEV-ONLY: Inline external <link rel="stylesheet"> CSS server-side so <base href> / srcDoc CSP cannot block styles in preview
           const stylesheetMatches = Array.from(html.matchAll(/<link\b[^>]*>/gi)).filter((m) =>
@@ -259,9 +266,11 @@ function formProxyPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [react(), formProxyPlugin()],
   server: {
     host: true,
     port: 5173,
+    allowedHosts: true,
   },
 });

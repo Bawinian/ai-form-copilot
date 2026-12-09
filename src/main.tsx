@@ -73,43 +73,49 @@ class AppErrorBoundary extends React.Component<
             maxWidth: 420,
             margin: '40px auto',
             background: '#fff',
-            borderRadius: 16,
-            border: '1px solid #fecaca',
+            borderRadius: 18,
+            border: '1px solid #e2e8f0',
             color: '#0f172a',
+            boxShadow: '0 10px 28px rgba(15, 23, 42, 0.08)',
           }}
         >
-          <h3 style={{ margin: '0 0 8px', color: '#b91c1c' }}>Something went wrong</h3>
-          <pre
-            style={{
-              whiteSpace: 'pre-wrap',
-              fontSize: 12,
-              background: '#fef2f2',
-              padding: 12,
-              borderRadius: 8,
-              overflow: 'auto',
-              maxHeight: 240,
-            }}
-          >
-            {this.state.error.message}
-            {'\n\n'}
-            {this.state.error.stack}
-          </pre>
+          <h3 style={{ margin: '0 0 8px', color: '#1e293b' }}>FormBuddy hit a quick hiccup</h3>
+          <p style={{ margin: '0 0 14px', fontSize: 14, color: '#475569', lineHeight: 1.5 }}>
+            Don&apos;t worry — your saved My Info and chats are still safely stored on this device. Tap reload to pick right back up.
+          </p>
           <button
             type="button"
             onClick={() => window.location.reload()}
             style={{
-              marginTop: 12,
-              padding: '8px 14px',
-              borderRadius: 8,
+              padding: '10px 18px',
+              borderRadius: 999,
               border: 'none',
               background: '#4f46e5',
               color: '#fff',
-              fontWeight: 600,
+              fontWeight: 700,
+              fontSize: 14,
               cursor: 'pointer',
             }}
           >
-            Reload App
+            Reload FormBuddy
           </button>
+          <details style={{ marginTop: 14, fontSize: 12, color: '#64748b' }}>
+            <summary style={{ cursor: 'pointer' }}>Technical details</summary>
+            <pre
+              style={{
+                whiteSpace: 'pre-wrap',
+                fontSize: 11,
+                background: '#f8fafc',
+                padding: 10,
+                borderRadius: 8,
+                overflow: 'auto',
+                maxHeight: 160,
+                marginTop: 8,
+              }}
+            >
+              {this.state.error.message}
+            </pre>
+          </details>
         </div>
       );
     }

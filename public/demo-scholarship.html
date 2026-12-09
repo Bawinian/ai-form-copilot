@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Meridian STEM & Leadership Scholarship — Interactive Practice Portal</title>
+    <style>
+      :root {
+        --bg: #f4f2ee;
+        --card: #ffffff;
+        --border: #e2e8f0;
+        --text: #1e293b;
+        --muted: #64748b;
+        --accent: #4f46e5;
+        --green: #10b981;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+        padding: 20px 14px 80px;
+      }
+      .banner {
+        max-width: 720px;
+        margin: 0 auto 16px;
+        padding: 12px 16px;
+        border-radius: 16px;
+        background: linear-gradient(135deg, #eef2ff, #ecfdf5);
+        border: 1.5px solid #c7d2fe;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        color: #1e1b4b;
+      }
+      .banner a {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: #4f46e5;
+        color: #fff;
+        font-weight: 700;
+        text-decoration: none;
+        font-size: 12.5px;
+      }
+      .portal-card {
+        max-width: 720px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 22px;
+        padding: 28px 26px;
+        box-shadow: 0 14px 36px rgba(15, 23, 42, 0.08);
+      }
+      .badge {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #ecfdf5;
+        border: 1px solid #a7f3d0;
+        color: #065f46;
+        font-size: 12px;
+        font-weight: 700;
+        margin-bottom: 10px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 26px;
+        letter-spacing: -0.02em;
+      }
+      .subtitle {
+        margin: 0 0 22px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .section-title {
+        margin: 24px 0 12px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--border);
+        color: var(--accent);
+        font-size: 12.5px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      @media (max-width: 600px) {
+        .grid-2 { grid-template-columns: 1fr; }
+        .portal-card { padding: 20px 16px; }
+      }
+      .field-group {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-bottom: 14px;
+      }
+      label, legend {
+        font-size: 13.5px;
+        font-weight: 700;
+        color: #334155;
+      }
+      .field-hint {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      input[type="text"],
+      input[type="email"],
+      input[type="tel"],
+      input[type="url"],
+      select,
+      textarea {
+        width: 100%;
+        padding: 11px 13px;
+        border-radius: 12px;
+        border: 1.5px solid var(--border);
+        background: #f8fafc;
+        color: var(--text);
+        font-size: 14.5px;
+        font-family: inherit;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+      }
+      input:focus, select:focus, textarea:focus, [contenteditable="true"]:focus {
+        outline: none;
+        border-color: var(--accent);
+        background: #ffffff;
+      }
+      fieldset {
+        border: 1.5px solid var(--border);
+        border-radius: 14px;
+        padding: 14px 16px;
+        margin: 0 0 16px;
+        background: #fcfbf9;
+      }
+      .radio-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 9px 12px;
+        margin-top: 8px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: #fff;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      /* Google-Forms-style ARIA radiogroup widget */
+      .aria-radiogroup {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .aria-radio-opt {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 13px;
+        border-radius: 10px;
+        border: 1.5px solid var(--border);
+        background: #fff;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 600;
+        user-select: none;
+      }
+      .aria-radio-opt[aria-checked="true"] {
+        border-color: var(--accent);
+        background: #eef2ff;
+        color: #312e81;
+      }
+      .aria-dot {
+        width: 17px;
+        height: 17px;
+        border-radius: 50%;
+        border: 2px solid #94a3b8;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .aria-radio-opt[aria-checked="true"] .aria-dot {
+        border-color: var(--accent);
+        background: var(--accent);
+        box-shadow: inset 0 0 0 3px #fff;
+      }
+      .conditional-box {
+        display: none;
+        padding: 14px;
+        border-radius: 14px;
+        background: #f5f3ff;
+        border: 1.5px dashed #818cf8;
+        margin-bottom: 16px;
+      }
+      .conditional-box.visible {
+        display: block;
+      }
+      .rich-editor {
+        min-height: 120px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        border: 1.5px solid var(--border);
+        background: #f8fafc;
+        font-size: 14.5px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+      }
+      .rich-editor:empty::before {
+        content: attr(data-placeholder);
+        color: #94a3b8;
+      }
+      .submit-btn {
+        width: 100%;
+        padding: 14px 20px;
+        border: none;
+        border-radius: 14px;
+        background: #0f172a;
+        color: #fff;
+        font-size: 15px;
+        font-weight: 800;
+        cursor: pointer;
+        margin-top: 8px;
+      }
+      .submit-btn:hover { background: #1e293b; }
+      .success-banner {
+        display: none;
+        padding: 14px 16px;
+        border-radius: 14px;
+        background: #ecfdf5;
+        border: 1.5px solid #6ee7b7;
+        color: #065f46;
+        font-weight: 700;
+        margin-bottom: 18px;
+      }
+      .success-banner.visible { display: block; }
+    </style>
+  </head>
+  <body>
+    <div class="banner">
+      <div>
+        <strong>Testing the FormBuddy Chrome Extension?</strong> Click the FormBuddy icon in your Chrome toolbar to auto-fill this realistic scholarship portal (safe demo — submits nowhere).
+      </div>
+      <a href="./?demo=scholarship">Or try inside Web App →</a>
+    </div>
+
+    <main class="portal-card">
+      <div class="badge">Safe Practice Portal • Zero Data Sent</div>
+      <h1>Meridian STEM &amp; Leadership Scholarship</h1>
+      <p class="subtitle">
+        2026–2027 Undergraduate Award ($5,000) • Includes Google-Forms-style ARIA radios, conditional fields, file upload, and a rich-text essay editor.
+      </p>
+
+      <div id="submitSuccess" class="success-banner" role="status">
+        🎉 Practice application submitted! You did it — nothing was sent over the internet.
+      </div>
+
+      <form id="scholarshipForm">
+        <div class="section-title">1. Personal Information</div>
+        <div class="grid-2">
+          <div class="field-group">
+            <label for="firstName">First Name *</label>
+            <input id="firstName" name="firstName" autocomplete="given-name" type="text" required placeholder="Your first name" />
+          </div>
+          <div class="field-group">
+            <label for="lastName">Last Name *</label>
+            <input id="lastName" name="lastName" autocomplete="family-name" type="text" required placeholder="Your last name" />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label for="email">Email Address *</label>
+            <input id="email" name="email" autocomplete="email" type="email" required placeholder="you@university.edu" />
+          </div>
+          <div class="field-group">
+            <label for="phone">Phone Number</label>
+            <input id="phone" name="phone" autocomplete="tel" type="tel" placeholder="+1 (555) 000-0000" />
+          </div>
+        </div>
+
+        <div class="section-title">2. Academic Profile</div>
+        <div class="field-group">
+          <label for="university">University / Institution *</label>
+          <input id="university" name="university" autocomplete="organization" type="text" required placeholder="Your college or university" />
+        </div>
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label for="major">Major / Field of Study *</label>
+            <input id="major" name="major" type="text" required placeholder="e.g. Computer Science" />
+          </div>
+          <div class="field-group">
+            <label for="gpa">Cumulative Unweighted GPA (4.0 scale)</label>
+            <input id="gpa" name="gpa" type="text" placeholder="e.g. 3.85" />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label for="gradYear">Expected Graduation Year</label>
+            <select id="gradYear" name="graduationYear">
+              <option value="">Choose year…</option>
+              <option value="2026">2026</option>
+              <option value="2027">2027</option>
+              <option value="2028">2028</option>
+              <option value="2029">2029</option>
+              <option value="2030">2030</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="reference">Academic Reference Name</label>
+            <input id="reference" name="academicReference" type="text" placeholder="Professor or advisor name" />
+          </div>
+        </div>
+
+        <div class="section-title">3. Waivers &amp; Conditional Questions</div>
+
+        <!-- Google-Forms-style ARIA Radio Group (NOT native <input type="radio">!) -->
+        <div class="field-group" role="listitem">
+          <label id="ferpaHeading">FERPA Recommendation Waiver *</label>
+          <small class="field-hint">
+            Uses Google-Forms-style ARIA widgets — click FormBuddy to see the plain-English ELI5 explanation!
+          </small>
+          <div class="aria-radiogroup" role="radiogroup" aria-labelledby="ferpaHeading" aria-required="true">
+            <div class="aria-radio-opt" role="radio" tabindex="0" aria-checked="false" data-value="Yes, I waive my right to access">
+              <span class="aria-dot"></span>
+              <span>Yes, I waive my right to access</span>
+            </div>
+            <div class="aria-radio-opt" role="radio" tabindex="0" aria-checked="false" data-value="No, I do not waive my right">
+              <span class="aria-dot"></span>
+              <span>No, I do not waive my right</span>
+            </div>
+          </div>
+        </div>
+
+        <fieldset>
+          <legend>Are you a first-generation college student?</legend>
+          <small class="field-hint">Picking "Yes" dynamically unlocks a follow-up prompt below!</small>
+          <label class="radio-row">
+            <input type="radio" name="firstGen" value="Yes" />
+            <span>Yes</span>
+          </label>
+          <label class="radio-row">
+            <input type="radio" name="firstGen" value="No" />
+            <span>No</span>
+          </label>
+        </fieldset>
+
+        <div id="firstGenFollowUp" class="conditional-box">
+          <div class="field-group" style="margin-bottom: 0;">
+            <label for="firstGenStory">First-Gen Reflection (max 150 words)</label>
+            <small class="field-hint">Dynamically unlocked conditional question!</small>
+            <textarea id="firstGenStory" name="firstGenStory" rows="3" placeholder="Share how being first-gen shaped your journey…"></textarea>
+          </div>
+        </div>
+
+        <div class="section-title">4. Transcript &amp; Rich-Text Essay</div>
+
+        <div class="field-group">
+          <label for="transcriptFile">Unofficial Transcript (PDF)</label>
+          <small class="field-hint">FormBuddy tracks file uploads so you never accidentally forget to attach your PDF.</small>
+          <input id="transcriptFile" name="transcriptFile" type="file" accept=".pdf,.png,.jpg" />
+        </div>
+
+        <!-- Rich-text contenteditable essay box (like Submittable / Quill / TinyMCE!) -->
+        <div class="field-group">
+          <label id="essayLabel">Describe a leadership challenge or project you're proud of (100–250 words) *</label>
+          <small class="field-hint">Rich-text editor box (contenteditable) — test FormBuddy's word counter &amp; bullet-to-draft studio!</small>
+          <div
+            id="leadershipRichEssay"
+            class="rich-editor"
+            contenteditable="true"
+            role="textbox"
+            aria-multiline="true"
+            aria-labelledby="essayLabel"
+            aria-required="true"
+            data-placeholder="Write in your own voice, or jot 2–3 messy bullet points in FormBuddy and tap Polish…"
+          ></div>
+        </div>
+
+        <button type="submit" class="submit-btn">Submit Practice Application</button>
+      </form>
+    </main>
+
+    <script>
+      // Interactive ARIA radio group behavior
+      document.querySelectorAll('.aria-radiogroup').forEach((group) => {
+        const opts = group.querySelectorAll('[role="radio"]');
+        const selectOpt = (target) => {
+          opts.forEach((o) => o.setAttribute('aria-checked', o === target ? 'true' : 'false'));
+        };
+        opts.forEach((opt) => {
+          opt.addEventListener('click', () => selectOpt(opt));
+          opt.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              selectOpt(opt);
+            }
+          });
+        });
+      });
+
+      // Dynamic conditional field reveal
+      document.querySelectorAll('input[name="firstGen"]').forEach((radio) => {
+        radio.addEventListener('change', (e) => {
+          const box = document.getElementById('firstGenFollowUp');
+          if (e.target.value === 'Yes' && e.target.checked) {
+            box.classList.add('visible');
+          } else {
+            box.classList.remove('visible');
+          }
+        });
+      });
+
+      // Safe local submit confirmation
+      document.getElementById('scholarshipForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const banner = document.getElementById('submitSuccess');
+        banner.classList.add('visible');
+        banner.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    </script>
+  </body>
+</html>

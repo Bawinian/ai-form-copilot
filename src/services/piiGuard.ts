@@ -22,19 +22,17 @@ function passesLuhn(digits: string): boolean {
 }
 
 /**
- * Fast on-device guardrail that checks normal chat messages for high-sensitivity
+ * Fast on-device guardrail that checks chat messages for high-sensitivity
  * confidential data (SSNs, payment cards, bank accounts, passwords, national IDs)
  * before anything is sent to the AI API.
  */
 export function detectSensitivePii(text: string): PiiCheckResult {
   const reasons: string[] = [];
 
-  // US Social Security Number pattern (e.g. 123-45-6789)
   if (/\b\d{3}-\d{2}-\d{4}\b/.test(text)) {
     reasons.push('Social Security Number');
   }
 
-  // Payment card number (13–19 digits with optional spaces/dashes + Luhn check)
   const cardMatches = text.match(/(?:\d[ -]*?){13,19}/g);
   if (cardMatches) {
     for (const raw of cardMatches) {
@@ -46,12 +44,10 @@ export function detectSensitivePii(text: string): PiiCheckResult {
     }
   }
 
-  // Explicit password / PIN sharing
   if (/\b(my\s+)?(password|passcode|pin\s*code|cvv|cvc)\s*(is|=|:)\s*\S+/i.test(text)) {
     reasons.push('Password or PIN');
   }
 
-  // Government / financial ID keywords paired with a numeric/alphanumeric ID
   if (
     /\b(ssn|social\s*security|passport(\s*no|\s*number)?|nin|bvn|tax\s*id|tin|ein|routing\s*number|account\s*number|iban|driver'?s?\s*licen[sc]e)\b[\s:#=-]*[A-Z0-9-]{5,}/i.test(
       text
@@ -67,8 +63,8 @@ export function detectSensitivePii(text: string): PiiCheckResult {
 }
 
 /**
- * Classifies whether a scraped form field should be treated as Secure Information
- * (requiring Secure Input Mode so raw values never touch the AI API).
+ * Classifies whether a scraped form field should be treated as Private / Sensitive
+ * (requiring on-device Private Input Mode so raw values never touch AI).
  */
 export function isSecureField(field: ScrapedField): boolean {
   if (field.type.toLowerCase() === 'password') return true;
@@ -78,42 +74,62 @@ export function isSecureField(field: ScrapedField): boolean {
   );
 }
 
+export interface NumberedMissingField {
+  field: ScrapedField;
+  fieldNumber: number;
+}
+
 export interface StructuredFollowUp {
   text: string;
   hasSecureFields: boolean;
-  normalFields: ScrapedField[];
-  secureFields: ScrapedField[];
+  normalFields: NumberedMissingField[];
+  secureFields: NumberedMissingField[];
+  fileFields: NumberedMissingField[];
 }
 
 /**
- * Builds a clean, numbered follow-up chat prompt split into:
- *   A. Normal Information (safe to reply directly in chat)
- *   B. Secure Information (must be entered using Secure Mode)
+ * Builds a calm, numbered follow-up chat prompt preserving the EXACT #N numbers
+ * from the form so students never have to reconcile two numbering systems.
  */
 export function buildStructuredFollowUp(
   domain: string,
-  missingFields: ScrapedField[]
+  missingFields: ScrapedField[],
+  allFields?: ScrapedField[]
 ): StructuredFollowUp {
-  const normalFields = missingFields.filter((f) => !isSecureField(f));
-  const secureFields = missingFields.filter((f) => isSecureField(f));
+  const indexBySelector = new Map((allFields ?? []).map((f, i) => [f.selector, i + 1]));
+  const numbered: NumberedMissingField[] = missingFields.map((field, fallbackIdx) => ({
+    field,
+    fieldNumber: indexBySelector.get(field.selector) ?? fallbackIdx + 1,
+  }));
+
+  const fileFields = numbered.filter((x) => x.field.type === 'file' || x.field.isFileUpload);
+  const nonFile = numbered.filter((x) => x.field.type !== 'file' && !x.field.isFileUpload);
+  const normalFields = nonFile.filter((x) => !isSecureField(x.field));
+  const secureFields = nonFile.filter((x) => isSecureField(x.field));
 
   const lines: string[] = [
-    `I filled what I could on ${domain}, and ${missingFields.length} field${missingFields.length === 1 ? '' : 's'} still need your input:`,
+    `Great progress on ${domain}! Here's what's left (${missingFields.length} box${missingFields.length === 1 ? '' : 'es'}):`,
   ];
 
   if (normalFields.length > 0) {
-    lines.push('\nNormal Information (reply with numbers, e.g. "1. 123 Main St"):');
-    normalFields.forEach((f, idx) => {
-      const g = getFieldGuidance(f);
-      lines.push(`${idx + 1}. ${f.label} — e.g. ${g.example}`);
+    lines.push('\nQuick answers (reply using the same # numbers, e.g. "#10 Dr. Lin"):');
+    normalFields.forEach(({ field, fieldNumber }) => {
+      const g = getFieldGuidance(field);
+      lines.push(`#${fieldNumber} ${field.label} — e.g. ${g.example}`);
+    });
+  }
+
+  if (fileFields.length > 0) {
+    lines.push('\n📎 Files to attach directly on the form:');
+    fileFields.forEach(({ field, fieldNumber }) => {
+      lines.push(`#${fieldNumber} ${field.label}`);
     });
   }
 
   if (secureFields.length > 0) {
-    lines.push('\n🔒 Secure Information (use Secure Mode below so AI never sees raw values):');
-    secureFields.forEach((f, idx) => {
-      const g = getFieldGuidance(f);
-      lines.push(`${idx + 1}. ${f.label} — e.g. ${g.example}`);
+    lines.push('\n🔒 Private info (use Private Input below so it stays strictly on your device):');
+    secureFields.forEach(({ field, fieldNumber }) => {
+      lines.push(`#${fieldNumber} ${field.label}`);
     });
   }
 
@@ -122,5 +138,6 @@ export function buildStructuredFollowUp(
     hasSecureFields: secureFields.length > 0,
     normalFields,
     secureFields,
+    fileFields,
   };
 }

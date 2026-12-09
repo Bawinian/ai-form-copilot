@@ -1,9 +1,25 @@
 import type { ActiveSubjectCard, ChatMessage } from '../components/ChatHome';
+import type { PracticeFormId } from '../types/copilot';
+import type { VaultOverwriteConflict } from './vault';
 
 export interface PendingMissingField {
   selector: string;
+  fieldNumber?: number;
   label: string;
   isSecure: boolean;
+}
+
+export interface PersistedFieldChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  filledValue?: string;
+  previousValue?: string;
+  suggestedChips?: string[];
+  conflict?: VaultOverwriteConflict;
+  conflictResolved?: 'kept' | 'replaced';
+  peekedOld?: boolean;
+  savedLabel?: string;
 }
 
 export interface ChatThread {
@@ -13,40 +29,47 @@ export interface ChatThread {
   messages: ChatMessage[];
   activeCard: ActiveSubjectCard | null;
   formValues: Record<string, { value: string; isAi: boolean }>;
+  fieldChats?: Record<string, PersistedFieldChatMessage[]>;
   draft: string;
   pendingMissingFields?: PendingMissingField[];
 }
 
-const THREADS_STORAGE_KEY = 'formbuddy_chat_threads_v1';
+const THREADS_STORAGE_KEY = 'formbuddy_chat_threads_v2';
 
-export function createSeedThread(): ChatThread {
+export function createPracticeThread(kind: PracticeFormId = 'scholarship'): ChatThread {
+  const isScholarship = kind === 'scholarship';
+  const title = isScholarship
+    ? 'Meridian STEM & Leadership Scholarship (Practice)'
+    : 'BrightPath Summer Internship (Practice)';
+  const domain = isScholarship
+    ? 'meridianscholars.org/apply'
+    : 'careers.brightpath.io/internships';
+
   return {
-    id: 'thread-demo-fellowship',
-    title: 'Future Innovators Fellowship',
+    id: `thread-practice-${kind}-${Date.now()}`,
+    title: isScholarship ? 'Meridian Scholarship (Practice)' : 'BrightPath Internship (Practice)',
     updatedAt: Date.now(),
     activeCard: {
-      title: 'Future Innovators Fellowship',
-      domain: 'innovators.org/fellowship',
-      filledCount: 9,
-      totalCount: 11,
+      title,
+      domain,
+      practiceFormId: kind,
+      isPractice: true,
+      filledCount: 0,
+      totalCount: 0,
     },
     formValues: {},
+    fieldChats: {},
     draft: '',
     messages: [
       {
-        id: 'seed-user-1',
-        role: 'user',
-        text: 'Can you help me apply to this?',
-        linkPreview: {
-          title: 'Future Innovators Fellowship',
-          domain: 'innovators.org/fellowship',
-        },
-      },
-      {
-        id: 'seed-assistant-1',
+        id: `practice-intro-${Date.now()}`,
         role: 'assistant',
-        text: 'Got it! Future Innovators Fellowship (Due Nov 30). I already have 9 of 11 answers ready from your saved info — tap below to open the card and finish the last 2 together.',
-        ctaLabel: 'Start Filling Together',
+        text: isScholarship
+          ? 'Practice scholarship ready! Try auto-filling standard info, exploring the FERPA plain-English explainer, triggering a conditional question, catching the transcript upload, and drafting the essay.'
+          : 'Practice internship application ready! Test instant auto-fill, the Work Authorization plain-English helper, resume upload tracking, and short-answer Q&A drafting.',
+        linkPreview: { title, domain },
+        ctaLabel: 'Open Practice Form',
+        quickFillLabel: 'Open & Auto-Fill Now',
       },
     ],
   };
@@ -60,6 +83,7 @@ export function createBlankThread(): ChatThread {
     messages: [],
     activeCard: null,
     formValues: {},
+    fieldChats: {},
     draft: '',
   };
 }
@@ -67,22 +91,32 @@ export function createBlankThread(): ChatThread {
 export function loadThreads(): ChatThread[] {
   try {
     const raw = localStorage.getItem(THREADS_STORAGE_KEY);
-    if (!raw) return [createSeedThread()];
+    if (!raw) return [createBlankThread()];
     const parsed = JSON.parse(raw) as ChatThread[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return [createSeedThread()];
+    if (!Array.isArray(parsed) || parsed.length === 0) return [createBlankThread()];
     return parsed.map((t) => ({
       ...t,
       draft: typeof t.draft === 'string' ? t.draft : '',
+      fieldChats: t.fieldChats && typeof t.fieldChats === 'object' ? t.fieldChats : {},
     }));
   } catch {
-    return [createSeedThread()];
+    return [createBlankThread()];
   }
 }
 
 export function saveThreads(threads: ChatThread[]): void {
-  localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(threads));
+  try {
+    localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(threads));
+  } catch {
+    // ignore
+  }
 }
 
 export function clearThreads(): void {
-  localStorage.removeItem(THREADS_STORAGE_KEY);
+  try {
+    localStorage.removeItem(THREADS_STORAGE_KEY);
+    localStorage.removeItem('formbuddy_chat_threads_v1');
+  } catch {
+    // ignore
+  }
 }

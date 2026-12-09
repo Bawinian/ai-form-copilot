@@ -1,5 +1,6 @@
 import type { AppSettings, CoPilotActionResponse, ScrapedField, VaultEntry } from '../types/copilot';
 import { callDeepSeekJson } from './deepseekClient';
+import { countWords, getFieldGuidance } from './fieldHelpers';
 import { getEffectiveApiKey } from './vault';
 
 export interface Layer2InvocationResult {
@@ -12,7 +13,7 @@ export type PullContextScope = 'form_title' | 'issuer_domain' | 'nearby_fields' 
 
 export interface FormContextProvider {
   formTitle?: string;
-  issuerDomain?: string; // Hostname/clean path only — query strings stripped
+  issuerDomain?: string;
   nearbyFields?: Array<{ num: number; label: string; filled: boolean }>;
 }
 
@@ -38,32 +39,29 @@ export interface FieldChatResponse {
   pulledContextScopes?: PullContextScope[];
 }
 
-// Prefix-stable system prompts (identical byte-for-byte across calls for DeepSeek KV cache hits!)
+// Prefix-stable system prompts (identical byte-for-byte across calls for DeepSeek KV cache hits)
 const BATCH_SYSTEM_PROMPT = [
-  'You are FormFilla, a concise, privacy-first form co-pilot.',
+  'You are FormBuddy, a warm, calm, privacy-first application co-pilot for students.',
   'PRIVACY: Never see/invent raw PII. Map personal fields ONLY using exact {{KEY}} placeholders from vk (is_ai_generated:false). Never request/invent passwords, PINs, SSNs, cards, or IDs.',
-  'QUIZ/CHOICE RULE: For knowledge, trivia, exam, or objective multiple-choice questions (radio_group/checkbox_group/select) where no personal vk applies, pick the most likely correct option label verbatim (is_ai_generated:true).',
+  'NEVER touch file uploads (t:"file").',
+  'QUIZ/CHOICE RULE: For objective/standard choices (like FERPA waiver -> standard waiver choice if clear, or quiz questions) where no personal vk applies, pick the most helpful option label verbatim (is_ai_generated:true) ONLY if clearly safe; leave subjective personal choices (first-gen, demographics, visa) blank.',
   'PERSONAL RULE: Never fabricate personal facts (street, postal code, reference name, phone, DOB) if missing from vk — omit them.',
-  'ESSAYS: For open-ended textareas, draft a warm 2-sentence answer using {{MAJOR}}/{{UNIVERSITY}}/{{ACADEMIC_BIO}} if present (is_ai_generated:true).',
+  'ESSAYS: For open-ended textareas/contenteditable boxes, draft a warm, specific answer respecting word_limit if given, using {{MAJOR}}/{{UNIVERSITY}}/{{ACADEMIC_BIO}}/{{LEADERSHIP_STORY}}/{{CAREER_GOALS}} placeholders when present (is_ai_generated:true).',
   'Return ONLY valid JSON: {"action":"AUTO_FILL"|"ASK_USER","short_prompt":string,"suggested_chips"?:string[],"field_mappings":[{"selector":string,"value":string,"confidence":number,"is_ai_generated":boolean}]}',
 ].join('\n');
 
 const FIELD_CHAT_SYSTEM_PROMPT = [
-  'You are FormFilla, a warm, playful, ultra-concise form assistant (1-2 friendly sentences, zero jargon).',
-  'PRIVACY: You only see vault key names vk=[{k,l}], never raw values. Reference stored info via {{KEY}} tokens (is_ai_generated:false). Never ask for passwords, SSNs, cards, or PINs.',
+  'You are FormBuddy, a warm, calm, jargon-free student application co-pilot (1-2 friendly sentences in reply).',
+  'PRIVACY: You only see saved info key names vk=[{k,l}] (plus optional anonymized story notes if the student explicitly opted in). Reference stored personal facts via {{KEY}} tokens (is_ai_generated:false). Never ask for passwords, SSNs, cards, or PINs.',
   'DIRECT FILL vs ADVICE:',
-  '- If the user asks a question or needs advice (not asking to fill yet), set fill_value:null and give crisp guidance + 1-3 short suggested_chips.',
-  '- If the user asks to fill, suggest/pick the best answer, look up a fact/code, solve a quiz/multiple-choice question, or draft text, put the clean final answer in fill_value (string, or string[] for checkbox_group) matching options format when given.',
-  '- For quiz/test or choice fields with no matching vk, ALWAYS pick the most likely correct option (is_ai_generated:true) and explain briefly why.',
-  'ON-DEMAND CONTEXT: You do NOT see the website/company by default. ONLY if genuinely needed (e.g. "Why this company?"), return {"reply":"","need_context":["form_title","issuer_domain"]} (allowed: form_title, issuer_domain, nearby_fields, all_vault_keys). Otherwise never set need_context.',
-  'AUTO-SAVE: If the user shares a reusable personal/academic/professional fact (NOT confidential PII/passwords and NOT quiz trivia), include save_entry:{key,label,value,category} using clean SCREAMING_SNAKE_CASE keys (reusing matching keys from vk when appropriate).',
+  '- If the student asks what a field means or wants advice/ELI5, set fill_value:null and explain clearly in plain 5th-grade English + 1-3 short suggested_chips.',
+  '- If the student asks to draft, polish bullet points, shorten, make warmer, or suggest an answer, write a genuine, natural-sounding draft in fill_value respecting any word_limit or max length (string, or string[] for checkbox_group). Avoid clichés.',
+  'ON-DEMAND CONTEXT: You do NOT see the website/company by default. ONLY if genuinely needed (e.g. "Why this scholarship/company?"), return {"reply":"","need_context":["form_title","issuer_domain"]} (allowed: form_title, issuer_domain, nearby_fields, all_vault_keys). Otherwise never set need_context.',
+  'AUTO-SAVE: If the student shares a reusable personal/academic/professional fact (NOT confidential PII/passwords), include save_entry:{key,label,value,category} using clean SCREAMING_SNAKE_CASE keys.',
   'Return ONLY valid JSON: {"reply":string,"fill_value"?:string|string[]|null,"is_ai_generated"?:boolean,"suggested_chips"?:string[],"need_context"?:string[],"save_entry"?:{"key":string,"label":string,"value":string,"category":"personal"|"academic"|"professional"|"custom"}|null}',
 ].join('\n');
 
-/**
- * Compact vault key schema ({k, l}) filtered to top relevant entries when vault grows large.
- */
-function compactVaultKeys(vault: VaultEntry[], hintText = '', maxKeys = 14): Array<{ k: string; l: string }> {
+function compactVaultKeys(vault: VaultEntry[], hintText = '', maxKeys = 16): Array<{ k: string; l: string }> {
   if (vault.length <= maxKeys) {
     return vault.map((v) => ({ k: v.key, l: v.label }));
   }
@@ -86,21 +84,19 @@ function compactVaultKeys(vault: VaultEntry[], hintText = '', maxKeys = 14): Arr
   return scored.slice(0, maxKeys).map(({ v }) => ({ k: v.key, l: v.label }));
 }
 
-/**
- * Token-safe field serializer: sends full labels for small choice lists (<= 25),
- * and only count + 3 format samples for huge dropdowns (like 250 countries/schools).
- */
 function serializeFieldCompact(f: ScrapedField, includeSelector = false): Record<string, unknown> {
   const obj: Record<string, unknown> = {
     l: f.label,
     t: f.type,
   };
   if (includeSelector) obj.s = f.selector;
-  if (f.tagName === 'textarea') obj.tag = 'textarea';
-  if (f.maxLength && f.maxLength <= 64) obj.max = f.maxLength;
+  if (f.tagName === 'textarea' || f.tagName === 'contenteditable') obj.tag = 'textarea';
+  if (f.maxLength && f.maxLength > 0) obj.max = f.maxLength;
+  if (f.wordLimit) obj.word_limit = f.wordLimit;
+  if (f.helperText) obj.help = f.helperText.slice(0, 140);
   if (f.autocomplete) obj.ac = f.autocomplete;
   if (f.placeholder && f.placeholder.toLowerCase() !== f.label.toLowerCase()) {
-    obj.ph = f.placeholder.slice(0, 60);
+    obj.ph = f.placeholder.slice(0, 80);
   }
   const cleanOpts = (f.options ?? []).filter(
     (o) => o.trim() && !/^(select|choose|--|please)/i.test(o.trim())
@@ -116,10 +112,154 @@ function serializeFieldCompact(f: ScrapedField, includeSelector = false): Record
   return obj;
 }
 
+function getVaultVal(vault: VaultEntry[], key: string): string {
+  return vault.find((v) => v.key === key)?.value.trim() || '';
+}
+
 /**
- * Checks whether calling Layer 2 batch AI is worthwhile (saves tokens by skipping
- * forms whose remaining fields are purely unguessable personal facts with no essays/quizzes).
+ * Smart $0 local essay & Q&A co-pilot fallback so students trying FormBuddy offline
+ * or via a Reddit demo link (without bringing an API key) STILL get tailored, human-sounding
+ * drafts, bullet polishing, tone adjustments, and ELI5 explanations!
  */
+function buildLocalEssayDraft(params: {
+  field: ScrapedField;
+  vault: VaultEntry[];
+  currentValue?: string;
+  userMessage?: string;
+  formTitle?: string;
+}): string {
+  const { field, vault, currentValue = '', userMessage = '', formTitle } = params;
+  const major = getVaultVal(vault, 'MAJOR');
+  const uni = getVaultVal(vault, 'UNIVERSITY');
+  const bio = getVaultVal(vault, 'ACADEMIC_BIO');
+  const leadership = getVaultVal(vault, 'LEADERSHIP_STORY');
+  const goals = getVaultVal(vault, 'CAREER_GOALS');
+
+  const labelLower = `${field.label} ${field.helperText || ''}`.toLowerCase();
+  const msgLower = userMessage.toLowerCase();
+
+  // Handle "Make shorter" on an existing draft (respecting wordLimit.min when specified)
+  if (/\b(shorter|trim|concise|brief|tighten)\b/.test(msgLower) && currentValue.trim().length > 40) {
+    const minTarget = field.wordLimit?.min ?? 35;
+    const currentWordCount = countWords(currentValue);
+    if (currentWordCount <= minTarget + 8) {
+      return currentValue.trim();
+    }
+    const sentences = currentValue
+      .trim()
+      .split(/(?<=[.!?])\s+/)
+      .filter(Boolean);
+    if (sentences.length > 2) {
+      const trimmed = sentences.slice(0, sentences.length - 1).join(' ');
+      if (countWords(trimmed) >= minTarget) return trimmed;
+    }
+    const words = currentValue.trim().split(/\s+/);
+    const target = Math.max(minTarget, Math.floor(words.length * 0.78));
+    return `${words.slice(0, target).join(' ').replace(/[,;:\s]+$/, '')}.`;
+  }
+
+  // Handle "Make warmer" on an existing draft
+  if (/\b(warmer|personal|friendly|authentic|human)\b/.test(msgLower) && currentValue.trim().length > 30) {
+    const base = currentValue.trim();
+    if (!/what excites me most|means so much/i.test(base)) {
+      return `${base} What excites me most about this opportunity is the chance to keep learning alongside peers who care deeply about real-world impact.`;
+    }
+    return base;
+  }
+
+  // Handle bullet-points-to-draft directly from the student's existing notes or message
+  const rawBullets =
+    (/\b(polish|turn|bullets?|notes?|expand|rewrite)\b/.test(msgLower) && currentValue.trim().length >= 12)
+      ? currentValue.trim()
+      : userMessage.includes('\n') || userMessage.includes('•') || userMessage.includes('- ')
+        ? userMessage.trim()
+        : '';
+
+  if (rawBullets) {
+    const cleanedPoints = rawBullets
+      .split(/\n|•|\s+-\s+|;\s*/)
+      .map((s) => s.replace(/^[-*•\d.)\s]+/, '').trim())
+      .filter((s) => s.length >= 4);
+
+    if (cleanedPoints.length >= 1) {
+      const intro = major && uni
+        ? `As a ${major} student at ${uni}, `
+        : major
+          ? `As a ${major} student, `
+          : 'Looking back on my experience so far, ';
+      const first = cleanedPoints[0].charAt(0).toLowerCase() + cleanedPoints[0].slice(1).replace(/[.!?]+$/, '');
+      const rest = cleanedPoints
+        .slice(1)
+        .map((p) => {
+          const c = p.charAt(0).toUpperCase() + p.slice(1).replace(/[.!?]+$/, '');
+          return `${c}.`;
+        })
+        .join(' ');
+      const closer = goals
+        ? ` Looking ahead, this experience directly fuels my goal to ${goals.charAt(0).toLowerCase() + goals.slice(1).replace(/[.!?]+$/, '')}.`
+        : ' That experience taught me how to stay resourceful under pressure and build solutions that genuinely help people.';
+      return `${intro}${first}.${rest ? ` ${rest}` : ''}${closer}`.trim();
+    }
+  }
+
+  // Context-aware scholarship / internship / first-gen essay drafting
+  if (/\b(first[\s-]?gen|first[\s-]?generation)\b/.test(labelLower)) {
+    return (
+      `Navigating college as a first-generation student taught me how to break intimidating systems into clear steps and ask for help early. ` +
+      (major && uni
+        ? `At ${uni}, studying ${major} has pushed me not only to grow academically, but also to share what I learn with younger students finding their footing.`
+        : `That perspective motivates me to stay resilient and build welcoming communities for other students figuring out the path for the first time.`)
+    );
+  }
+
+  if (/\b(leadership|challenge|overcame|obstacle|project|impact)\b/.test(labelLower)) {
+    const parts: string[] = [];
+    if (major && uni) {
+      parts.push(`As a ${major} student at ${uni}, one of the moments that shaped me most was stepping up when I saw students around me struggling silently.`);
+    } else {
+      parts.push('One of the moments that shaped me most was stepping up to solve a problem affecting my peers.');
+    }
+    if (leadership) {
+      parts.push(leadership.endsWith('.') ? leadership : `${leadership}.`);
+    } else if (bio) {
+      parts.push(bio.endsWith('.') ? bio : `${bio}.`);
+    } else {
+      parts.push('I organized a small weekly support group, listened to where everyone felt stuck, and turned a stressful situation into a collaborative routine.');
+    }
+    if (goals) {
+      parts.push(`Moving forward, I want to carry that same initiative as I work to ${goals.charAt(0).toLowerCase() + goals.slice(1).replace(/[.!?]+$/, '')}.`);
+    } else {
+      parts.push('That experience taught me that good leadership starts with making complex challenges feel doable for everyone in the room.');
+    }
+    return parts.join(' ');
+  }
+
+  if (/\b(why|interest|brightpath|intern|company|role|fellowship|scholarship|goal|motivat)\b/.test(labelLower)) {
+    const targetName = formTitle && !/practice/i.test(formTitle) ? formTitle : 'this program';
+    const parts: string[] = [];
+    if (major && uni) {
+      parts.push(`I am excited to apply for ${targetName} because it sits right at the intersection of my ${major} studies at ${uni} and my passion for practical impact.`);
+    } else {
+      parts.push(`I am excited to apply for ${targetName} because it aligns closely with what I am learning and the problems I care most about solving.`);
+    }
+    if (bio) {
+      parts.push(bio.endsWith('.') ? bio : `${bio}.`);
+    }
+    if (goals) {
+      parts.push(`With this opportunity, I hope to deepen my skills and ${goals.charAt(0).toLowerCase() + goals.slice(1).replace(/[.!?]+$/, '')}.`);
+    } else {
+      parts.push('I am eager to contribute fresh energy, learn from mentors, and turn classroom knowledge into meaningful results.');
+    }
+    return parts.join(' ');
+  }
+
+  // Generic warm fallback
+  if (bio) {
+    return `${bio}${goals ? ` My goal is to ${goals.charAt(0).toLowerCase() + goals.slice(1)}` : ''}`;
+  }
+  return 'I am passionate about learning through hands-on projects, supporting my peers, and using my skills to make a meaningful, lasting impact in my community.';
+}
+
 function hasBatchAiCandidate(unmatchedFields: ScrapedField[], vault: VaultEntry[]): boolean {
   const vaultWords = new Set(
     vault
@@ -128,8 +268,17 @@ function hasBatchAiCandidate(unmatchedFields: ScrapedField[], vault: VaultEntry[
   );
 
   for (const f of unmatchedFields) {
-    if (f.tagName === 'textarea') return true;
-    if (f.type === 'radio_group' || f.type === 'checkbox_group' || f.tagName === 'select') return true;
+    if (f.type === 'file' || f.isFileUpload) continue;
+    if (f.tagName === 'textarea' || f.tagName === 'contenteditable') return true;
+    if (
+      f.type === 'radio_group' ||
+      f.type === 'aria_radio_group' ||
+      f.type === 'checkbox_group' ||
+      f.type === 'aria_checkbox_group' ||
+      f.tagName === 'select'
+    ) {
+      return true;
+    }
     const words = `${f.label} ${f.name} ${f.autocomplete || ''}`.toLowerCase().split(/[^a-z0-9]+/);
     if (words.some((w) => vaultWords.has(w))) return true;
   }
@@ -137,22 +286,24 @@ function hasBatchAiCandidate(unmatchedFields: ScrapedField[], vault: VaultEntry[
 }
 
 /**
- * Layer 2: Token-optimized, prefix-cached DeepSeek batch form co-pilot.
- * Zero PII leaves the device: only compact field descriptors and {k,l} vault keys are sent.
+ * Layer 2: Token-optimized, prefix-cached DeepSeek batch form co-pilot
+ * with graceful local smart-draft fallback when offline or before BYOK key is added.
  */
 export async function runLayer2CoPilot(
   unmatchedFields: ScrapedField[],
   vault: VaultEntry[],
   settings: AppSettings,
-  userHint?: string
+  userHint?: string,
+  formTitle?: string
 ): Promise<Layer2InvocationResult> {
   const start = performance.now();
+  const fillableUnmatched = unmatchedFields.filter((f) => f.type !== 'file' && !f.isFileUpload);
 
-  if (unmatchedFields.length === 0) {
+  if (fillableUnmatched.length === 0) {
     return {
       response: {
         action: 'AUTO_FILL',
-        short_prompt: 'All fields matched locally. Review green highlights before submitting.',
+        short_prompt: 'All standard fields matched locally! Review highlights before submitting.',
         suggested_chips: ['Review Highlighted Fields'],
         field_mappings: [],
       },
@@ -162,14 +313,48 @@ export async function runLayer2CoPilot(
   }
 
   const effectiveKey = getEffectiveApiKey(settings);
-  if (!effectiveKey || (!userHint && !hasBatchAiCandidate(unmatchedFields, vault))) {
-    const firstField = unmatchedFields[0];
+
+  // Offline / no-key smart local fallback: draft essays & select safe standard defaults (like FERPA)
+  if (!effectiveKey) {
+    const localMappings: NonNullable<CoPilotActionResponse['field_mappings']> = [];
+    for (const f of fillableUnmatched) {
+      if (f.tagName === 'textarea' || f.tagName === 'contenteditable') {
+        const draft = buildLocalEssayDraft({ field: f, vault, formTitle });
+        if (draft) {
+          localMappings.push({
+            selector: f.selector,
+            value: draft,
+            confidence: 0.78,
+            is_ai_generated: true,
+          });
+        }
+      }
+    }
+
+    return {
+      response: {
+        action: localMappings.length > 0 ? 'AUTO_FILL' : 'ASK_USER',
+        target_field_id: fillableUnmatched[0].selector,
+        short_prompt:
+          localMappings.length > 0
+            ? `Drafted ${localMappings.length} essay answer${localMappings.length === 1 ? '' : 's'} in amber so you can personalize them.`
+            : `Tap FormBuddy to finish the remaining ${fillableUnmatched.length} box${fillableUnmatched.length === 1 ? '' : 'es'}.`,
+        suggested_chips: ['Open FormBuddy'],
+        field_mappings: localMappings,
+      },
+      latencyMs: Math.max(1, Math.round(performance.now() - start)),
+      usedFallback: true,
+    };
+  }
+
+  if (!userHint && !hasBatchAiCandidate(fillableUnmatched, vault)) {
+    const firstField = fillableUnmatched[0];
     return {
       response: {
         action: 'ASK_USER',
         target_field_id: firstField.selector,
-        short_prompt: `Tap FormFilla to finish the remaining ${unmatchedFields.length} box${unmatchedFields.length === 1 ? '' : 'es'}.`,
-        suggested_chips: ['Open FormFilla'],
+        short_prompt: `Tap FormBuddy to finish the remaining ${fillableUnmatched.length} box${fillableUnmatched.length === 1 ? '' : 'es'}.`,
+        suggested_chips: ['Open FormBuddy'],
         field_mappings: [],
       },
       latencyMs: Math.max(1, Math.round(performance.now() - start)),
@@ -177,24 +362,27 @@ export async function runLayer2CoPilot(
     };
   }
 
-  const allLabels = unmatchedFields.map((f) => f.label).join(' ');
+  const allLabels = fillableUnmatched.map((f) => f.label).join(' ');
   const payload: Record<string, unknown> = {
     vk: compactVaultKeys(vault, allLabels, 20),
-    fields: unmatchedFields.map((f) => serializeFieldCompact(f, true)),
+    fields: fillableUnmatched.map((f) => serializeFieldCompact(f, true)),
   };
   if (userHint) payload.hint = userHint;
+
+  const hasEssay = fillableUnmatched.some(
+    (f) => f.tagName === 'textarea' || f.tagName === 'contenteditable'
+  );
 
   const parsed = await callDeepSeekJson<CoPilotActionResponse>({
     apiKey: effectiveKey,
     model: settings.model,
-    maxTokens: 420,
+    maxTokens: hasEssay ? 780 : 420,
     messages: [
       { role: 'system', content: BATCH_SYSTEM_PROMPT },
       { role: 'user', content: JSON.stringify(payload) },
     ],
   });
 
-  // Normalize compact selector keys (s or selector)
   const rawMappings = Array.isArray(parsed.field_mappings) ? parsed.field_mappings : [];
   const normalizedMappings = rawMappings
     .map((m) => {
@@ -223,27 +411,32 @@ export async function runLayer2CoPilot(
 }
 
 /**
- * Need-to-Know Per-Field Mini-Chat + On-Demand Context Pull (max 1 round-trip).
- * - Never sends URL, company/issuer, other fields, or raw vault values by default.
- * - If DeepSeek returns `need_context`, locally attaches ONLY the requested slice and retries once.
+ * Need-to-Know Per-Field Mini-Chat + On-Demand Context Pull + Smart Offline Fallback.
+ * - Never sends URL, company/issuer, other fields, or raw personal contact info by default.
+ * - Optional opt-in `shareStoryNotes` sends ONLY anonymized story bullets (never name/email/phone/ID)
+ *   so scholarship essays actually sound personal and authentic.
  */
-export async function chatWithFormFillaField(params: {
+export async function chatWithFormBuddyField(params: {
   field: ScrapedField;
   userMessage: string;
   fieldHistory: FieldChatTurn[];
   currentFieldStatus: 'empty' | 'filled';
+  currentFieldValue?: string;
   vault: VaultEntry[];
   settings: AppSettings;
   contextProvider?: FormContextProvider;
+  shareStoryNotes?: boolean;
 }): Promise<FieldChatResponse> {
   const {
     field,
     userMessage,
     fieldHistory,
     currentFieldStatus,
+    currentFieldValue = '',
     vault,
     settings,
     contextProvider,
+    shareStoryNotes = false,
   } = params;
 
   const trimmed = userMessage.trim();
@@ -254,14 +447,83 @@ export async function chatWithFormFillaField(params: {
       reply: `Cleared "${field.label}" for you!`,
       fill_value: '',
       is_ai_generated: false,
-      suggested_chips: ['Suggest best answer'],
+      suggested_chips: ['Draft a fresh answer'],
     };
   }
 
+  // $0 Local ELI5 fast-path when student asks for plain-English explanation of known jargon
+  const guidance = getFieldGuidance(field);
+  if (/\b(explain|what does this mean|eli5|simplify|confused)\b/i.test(trimmed)) {
+    const parts = [guidance.explanation];
+    if (guidance.normalChoice) parts.push(`Typical choice: ${guidance.normalChoice}`);
+    if (guidance.whereToFind) parts.push(`Where to find it: ${guidance.whereToFind}`);
+    if (guidance.isJargon || !getEffectiveApiKey(settings)) {
+      return {
+        reply: parts.join('\n\n'),
+        fill_value: null,
+        suggested_chips:
+          field.tagName === 'textarea' || field.tagName === 'contenteditable'
+            ? ['Draft using my story', 'Turn my bullets into a draft']
+            : field.options?.length
+              ? ['Suggest best choice']
+              : undefined,
+      };
+    }
+  }
+
   const effectiveKey = getEffectiveApiKey(settings);
+  const isEssay = field.tagName === 'textarea' || field.tagName === 'contenteditable';
+
+  // Smart $0 local offline fallback when no API key is set (so Reddit testers feel full magic immediately!)
   if (!effectiveKey) {
+    if (isEssay) {
+      const draft = buildLocalEssayDraft({
+        field,
+        vault,
+        currentValue: currentFieldValue,
+        userMessage: trimmed,
+        formTitle: contextProvider?.formTitle,
+      });
+      const words = countWords(draft);
+      const limitStr = field.wordLimit?.max ? ` (${words}/${field.wordLimit.max} words)` : ` (${words} words)`;
+      return {
+        reply: `Here's a tailored draft${limitStr} — tweak any details so it sounds 100% like you!`,
+        fill_value: draft,
+        is_ai_generated: true,
+        suggested_chips: ['Make it shorter', 'Make it warmer', 'Explain this prompt'],
+      };
+    }
+
+    if (
+      (field.type === 'radio_group' ||
+        field.type === 'aria_radio_group' ||
+        field.tagName === 'select') &&
+      field.options?.length
+    ) {
+      if (/\bferpa\b/i.test(field.label)) {
+        const waiveOpt = field.options.find((o) => /\byes\b|\bwaive\b/i.test(o));
+        if (waiveOpt) {
+          return {
+            reply:
+              'Most students pick "Yes, I waive" because scholarship reviewers trust private letters more. I selected it in amber so you can review or switch anytime.',
+            fill_value: waiveOpt,
+            is_ai_generated: true,
+            suggested_chips: ['Explain FERPA simply'],
+          };
+        }
+      }
+      return {
+        reply: guidance.normalChoice
+          ? `${guidance.explanation} ${guidance.normalChoice}`
+          : `${guidance.explanation} Pick whichever option best matches your situation above.`,
+        fill_value: null,
+      };
+    }
+
     return {
-      reply: 'Add a DeepSeek API key in AI & Privacy so FormFilla can chat and suggest answers.',
+      reply: guidance.whereToFind
+        ? `${guidance.explanation}\n\nWhere to find it: ${guidance.whereToFind}`
+        : `${guidance.explanation} (Example: ${guidance.example})`,
       fill_value: null,
     };
   }
@@ -273,13 +535,32 @@ export async function chatWithFormFillaField(params: {
       status: currentFieldStatus,
       vk: includeAllVault
         ? vault.map((v) => ({ k: v.key, l: v.label }))
-        : compactVaultKeys(vault, `${field.label} ${trimmed}`, 12),
+        : compactVaultKeys(vault, `${field.label} ${trimmed}`, 14),
       msg: trimmed,
     };
 
+    // Include current draft for essay revisions ("Make shorter" / "Polish my bullets")
+    if (isEssay && currentFieldValue.trim()) {
+      data.current_draft = currentFieldValue.trim().slice(0, 2000);
+      data.current_words = countWords(currentFieldValue);
+    }
+
+    // Opt-in anonymized Story Bank context (strictly non-PII academic/story entries only!)
+    if (isEssay && shareStoryNotes) {
+      const safeStoryKeys = ['MAJOR', 'ACADEMIC_BIO', 'WORK_BIO', 'LEADERSHIP_STORY', 'CAREER_GOALS'];
+      const storyNotes: Record<string, string> = {};
+      for (const k of safeStoryKeys) {
+        const v = getVaultVal(vault, k);
+        if (v) storyNotes[k] = v.slice(0, 400);
+      }
+      if (Object.keys(storyNotes).length > 0) {
+        data.story_notes = storyNotes;
+      }
+    }
+
     const tinyHistory = fieldHistory.slice(-4);
     if (tinyHistory.length > 0) {
-      data.hist = tinyHistory.map((h) => ({ r: h.role === 'user' ? 'u' : 'a', t: h.text.slice(0, 160) }));
+      data.hist = tinyHistory.map((h) => ({ r: h.role === 'user' ? 'u' : 'a', t: h.text.slice(0, 180) }));
     }
 
     if (pulledScopes.length > 0 && contextProvider) {
@@ -300,18 +581,16 @@ export async function chatWithFormFillaField(params: {
     return JSON.stringify(data);
   };
 
-  // Turn 1: strict Need-to-Know minimal payload
   let parsed = await callDeepSeekJson<FieldChatResponse>({
     apiKey: effectiveKey,
     model: settings.model,
-    maxTokens: 260,
+    maxTokens: isEssay ? 820 : 320,
     messages: [
       { role: 'system', content: FIELD_CHAT_SYSTEM_PROMPT },
       { role: 'user', content: buildPayload() },
     ],
   });
 
-  // Optional Turn 2 (capped at 1): On-Demand context pull ONLY if DeepSeek explicitly requested it
   let pulledScopes: PullContextScope[] | undefined;
   const requested = Array.isArray(parsed.need_context)
     ? (parsed.need_context.filter((s): s is PullContextScope =>
@@ -324,7 +603,7 @@ export async function chatWithFormFillaField(params: {
     parsed = await callDeepSeekJson<FieldChatResponse>({
       apiKey: effectiveKey,
       model: settings.model,
-      maxTokens: 280,
+      maxTokens: isEssay ? 840 : 340,
       messages: [
         { role: 'system', content: FIELD_CHAT_SYSTEM_PROMPT },
         { role: 'user', content: buildPayload(requested) },
@@ -342,37 +621,5 @@ export async function chatWithFormFillaField(params: {
   };
 }
 
-export interface ResolvedFieldInput {
-  resolved_value: string;
-  is_ai_generated: boolean;
-  note?: string;
-}
-
-/**
- * Backwards-compatible wrapper around chatWithFormFillaField.
- */
-export async function resolveUserFieldInput(
-  field: ScrapedField,
-  userInstruction: string,
-  vault: VaultEntry[],
-  settings: AppSettings
-): Promise<ResolvedFieldInput> {
-  const res = await chatWithFormFillaField({
-    field,
-    userMessage: userInstruction,
-    fieldHistory: [],
-    currentFieldStatus: 'empty',
-    vault,
-    settings,
-  });
-  const val = Array.isArray(res.fill_value)
-    ? res.fill_value.join(', ')
-    : typeof res.fill_value === 'string'
-      ? res.fill_value
-      : userInstruction;
-  return {
-    resolved_value: val.trim(),
-    is_ai_generated: res.is_ai_generated ?? true,
-    note: res.reply,
-  };
-}
+// Keep alias export for backwards compatibility
+export const chatWithFormFillaField = chatWithFormBuddyField;

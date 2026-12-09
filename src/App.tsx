@@ -3,6 +3,8 @@ import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import {
   ArrowLeft,
+  FileText,
+  GraduationCap,
   Lock,
   Menu,
   MessageCircle,
@@ -14,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChatHome, type ChatMessage, type SecureEntryInput } from './components/ChatHome';
+import { CopyPackWorkspace } from './components/CopyPackWorkspace';
 import { MyInfoView } from './components/MyInfoView';
 import { SettingsView } from './components/SettingsView';
 import {
@@ -26,19 +29,19 @@ import {
   initAndroidStatusBar,
   syncFullScreenStatusBar,
 } from './services/androidFeel';
-import { routeChatMessage, type ProposedAction } from './services/chatRouter';
+import { routeChatMessage } from './services/chatRouter';
 import { buildStructuredFollowUp, isSecureField } from './services/piiGuard';
 import {
   clearThreads,
   createBlankThread,
-  createSeedThread,
+  createPracticeThread,
   loadThreads,
   saveThreads,
   type ChatThread,
 } from './services/threads';
 import {
+  bulkUpsertVaultEntries,
   DEFAULT_SETTINGS,
-  DEFAULT_VAULT_ENTRIES,
   deleteVaultEntry,
   loadSettings,
   loadVault,
@@ -49,12 +52,44 @@ import {
   wipeVaultAndSettings,
   type SafeVaultSaveResult,
 } from './services/vault';
-import type { AppSettings, VaultEntry } from './types/copilot';
+import type { AppSettings, PracticeFormId, VaultEntry } from './types/copilot';
 
-type Screen = 'chat' | 'subject_card' | 'my_info' | 'settings';
+type Screen = 'chat' | 'subject_card' | 'copy_pack' | 'my_info' | 'settings';
+
+function getInitialDemoParam(): PracticeFormId | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const demo = (params.get('demo') || '').toLowerCase();
+  if (demo === 'scholarship' || demo === 'fellowship') return 'scholarship';
+  if (demo === 'internship' || demo === 'job') return 'internship';
+  return null;
+}
 
 export const App: React.FC = () => {
-  const [screen, setScreen] = useState<Screen>('chat');
+  const initialDemoRef = useRef<PracticeFormId | null>(getInitialDemoParam());
+
+  const [initialState] = useState<{
+    threads: ChatThread[];
+    activeId: string;
+    initialScreen: Screen;
+  }>(() => {
+    const loaded = loadThreads();
+    if (initialDemoRef.current) {
+      const demoThread = createPracticeThread(initialDemoRef.current);
+      return {
+        threads: [demoThread, ...loaded.filter((t) => t.messages.length > 0)],
+        activeId: demoThread.id,
+        initialScreen: 'subject_card',
+      };
+    }
+    return {
+      threads: loaded,
+      activeId: loaded[0].id,
+      initialScreen: 'chat',
+    };
+  });
+
+  const [screen, setScreen] = useState<Screen>(initialState.initialScreen);
   const [returnToFormFromInfo, setReturnToFormFromInfo] = useState(false);
   const [isFormFullScreen, setIsFormFullScreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -63,10 +98,12 @@ export const App: React.FC = () => {
   const [vault, setVault] = useState<VaultEntry[]>(() => loadVault());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
 
-  const [threads, setThreads] = useState<ChatThread[]>(() => loadThreads());
-  const [activeThreadId, setActiveThreadId] = useState<string>(() => loadThreads()[0].id);
+  const [threads, setThreads] = useState<ChatThread[]>(initialState.threads);
+  const [activeThreadId, setActiveThreadId] = useState<string>(initialState.activeId);
   const [isThinking, setIsThinking] = useState(false);
   const [autoFillOnOpen, setAutoFillOnOpen] = useState(false);
+  const [subjectInitialPane, setSubjectInitialPane] = useState<'form' | 'assistant'>('form');
+
   const workspaceSnapshotsRef = useRef<Record<string, WorkspaceFormSnapshot>>({});
   const lastNotifiedSummaryRef = useRef<Record<string, string>>({});
   const backFromAssistantRef = useRef<(() => boolean) | null>(null);
@@ -128,9 +165,45 @@ export const App: React.FC = () => {
     }));
   };
 
-  const handleOpenSubjectCard = (autoFill = false) => {
+  const handleOpenSubjectCard = (autoFill = false, initialPane: 'form' | 'assistant' = 'form') => {
     setAutoFillOnOpen(autoFill);
+    setSubjectInitialPane(initialPane);
     setScreen('subject_card');
+  };
+
+  const handleStartPracticeForm = (kind: PracticeFormId, autoFill = false) => {
+    hapticSuccess();
+    const fresh = createPracticeThread(kind);
+    setThreads((prev) => [fresh, ...prev.filter((t) => t.messages.length > 0 || t.activeCard)]);
+    setActiveThreadId(fresh.id);
+    setAutoFillOnOpen(autoFill);
+    setSubjectInitialPane('form');
+    setDrawerOpen(false);
+    setScreen('subject_card');
+  };
+
+  const handleSwitchPracticeKind = (nextKind: PracticeFormId) => {
+    const isScholarship = nextKind === 'scholarship';
+    const title = isScholarship
+      ? 'Meridian STEM & Leadership Scholarship (Practice)'
+      : 'BrightPath Summer Internship (Practice)';
+    const domain = isScholarship
+      ? 'meridianscholars.org/apply'
+      : 'careers.brightpath.io/internships';
+    updateThread(activeThread.id, (t) => ({
+      ...t,
+      title: isScholarship ? 'Meridian Scholarship (Practice)' : 'BrightPath Internship (Practice)',
+      formValues: {},
+      fieldChats: {},
+      activeCard: {
+        title,
+        domain,
+        practiceFormId: nextKind,
+        isPractice: true,
+        filledCount: 0,
+        totalCount: 0,
+      },
+    }));
   };
 
   const handleExitSubjectCard = () => {
@@ -149,33 +222,41 @@ export const App: React.FC = () => {
       updateThread(thread.id, (t) => ({ ...t, pendingMissingFields: [] }));
       pushMessageToThread(thread.id, {
         role: 'assistant',
-        text: `🎉 Awesome! All ${snap.totalFields} fields on ${thread.activeCard.domain} are filled. Open the link anytime to double-check and submit!`,
-        ctaLabel: 'Open Link',
+        text: `🎉 Awesome! All ${snap.totalFields} boxes on ${thread.activeCard.domain} are filled. Open the form anytime to double-check and submit!`,
+        ctaLabel: 'Open Form',
       });
       return;
     }
 
-    const followUp = buildStructuredFollowUp(thread.activeCard.domain, snap.missingFields);
+    const followUp = buildStructuredFollowUp(
+      thread.activeCard.domain,
+      snap.missingFields,
+      snap.allFields
+    );
+    const numMap = new Map(snap.allFields.map((f, i) => [f.selector, i + 1]));
     updateThread(thread.id, (t) => ({
       ...t,
-      pendingMissingFields: snap.missingFields.map((f) => ({
-        selector: f.selector,
-        label: f.label,
-        isSecure: isSecureField(f),
-      })),
+      pendingMissingFields: snap.missingFields
+        .filter((f) => !f.isFileUpload)
+        .map((f) => ({
+          selector: f.selector,
+          fieldNumber: numMap.get(f.selector),
+          label: f.label,
+          isSecure: isSecureField(f),
+        })),
     }));
     pushMessageToThread(thread.id, {
       role: 'assistant',
       text: followUp.text,
       hasSecurePrompt: followUp.hasSecureFields,
-      suggestedChips: ['Open my form'],
+      suggestedChips: ['Open my form', 'Do just 1 question'],
     });
   };
 
   const handleSubmitSecureEntries = (entries: SecureEntryInput[]) => {
     const threadId = activeThread.id;
     let latestVault = vault;
-    const savedKeys: string[] = [];
+    const savedLabels: string[] = [];
     const formPatch: Record<string, { value: string; isAi: boolean }> = {};
     const matchedSelectors = new Set<string>();
     const pending = activeThread.pendingMissingFields ?? [];
@@ -186,7 +267,7 @@ export const App: React.FC = () => {
         .toUpperCase()
         .replace(/[^A-Z0-9]+/g, '_')
         .replace(/^_|_$/g, '');
-      savedKeys.push(`{{${normalizedKey}}}`);
+      savedLabels.push(entry.label.trim());
 
       if (entry.saveToVault) {
         latestVault = upsertVaultEntry({
@@ -197,7 +278,6 @@ export const App: React.FC = () => {
         });
       }
 
-      // Match against any pending missing field on the active form
       const match = pending.find(
         (p) =>
           p.label.toLowerCase().includes(entry.label.toLowerCase()) ||
@@ -221,13 +301,13 @@ export const App: React.FC = () => {
         {
           id: `${Date.now()}-${Math.random()}`,
           role: 'user',
-          text: `🔒 Securely saved ${entries.length} field${entries.length === 1 ? '' : 's'} on-device (${savedKeys.join(', ')})`,
+          text: `🔒 Saved privately on-device: ${savedLabels.join(', ')}`,
         },
         {
           id: `${Date.now()}-${Math.random()}-reply`,
           role: 'assistant',
-          text: `Locked and saved locally! Only the key names (${savedKeys.join(', ')}) were shared — raw values never leave your device.${matchedSelectors.size > 0 ? ' I also applied them straight to your open form.' : ''}`,
-          ctaLabel: t.activeCard ? 'Open Link' : undefined,
+          text: `Locked and stored privately on your device!${matchedSelectors.size > 0 ? ' I also applied them straight to your open form.' : ''}`,
+          ctaLabel: t.activeCard ? 'Open Form' : undefined,
         },
       ],
     }));
@@ -275,9 +355,7 @@ export const App: React.FC = () => {
     const inferredTitle =
       activeThread.title === 'New Chat'
         ? urlMatch
-          ? urlMatch[0].includes('innovators')
-            ? 'Future Innovators Fellowship'
-            : urlMatch[0].replace(/^https?:\/\/(www\.)?/i, '').slice(0, 32)
+          ? urlMatch[0].replace(/^https?:\/\/(www\.)?/i, '').slice(0, 32)
           : text.slice(0, 34)
         : activeThread.title;
 
@@ -292,9 +370,7 @@ export const App: React.FC = () => {
           text: cleanedUserText,
           linkPreview: urlMatch
             ? {
-                title: urlMatch[0].includes('innovators')
-                  ? 'Future Innovators Fellowship'
-                  : 'Application Form',
+                title: 'Application Form',
                 domain: urlMatch[0].replace(/^https?:\/\/(www\.)?/i, ''),
               }
             : undefined,
@@ -306,7 +382,7 @@ export const App: React.FC = () => {
     try {
       const pendingNormalFields = (activeThread.pendingMissingFields ?? [])
         .filter((f) => !f.isSecure)
-        .map((f) => ({ selector: f.selector, label: f.label }));
+        .map((f) => ({ selector: f.selector, fieldNumber: f.fieldNumber, label: f.label }));
 
       const result = await routeChatMessage({
         userText: text,
@@ -319,6 +395,11 @@ export const App: React.FC = () => {
         pendingNormalFields,
       });
 
+      if (result.open_practice_form) {
+        handleStartPracticeForm(result.open_practice_form, false);
+        return;
+      }
+
       const overwriteNotices: string[] = [];
       if (result.save_to_info && result.save_to_info.length > 0) {
         let latestVault = vault;
@@ -328,7 +409,7 @@ export const App: React.FC = () => {
           latestVault = saved.vault;
           if (saved.conflict) {
             overwriteNotices.push(
-              `⚠️ You already had "${saved.conflict.existingLabel}" saved — to avoid overwriting it, I saved your new value as "${saved.conflict.datedLabel}" in My Info.`
+              `⚠️ You already had "${saved.conflict.existingLabel}" saved — to avoid overwriting it, I kept both and saved your new value as "${saved.conflict.datedLabel}" in My Info.`
             );
           }
         }
@@ -361,6 +442,8 @@ export const App: React.FC = () => {
               title: result.linkPreview.title,
               domain: result.linkPreview.domain,
               url: result.linkPreview.url,
+              practiceFormId: result.linkPreview.practiceFormId,
+              isPractice: result.linkPreview.isPractice,
               filledCount: 0,
               totalCount: 0,
             }
@@ -378,109 +461,29 @@ export const App: React.FC = () => {
             quickFillLabel: result.quickFillLabel,
             savedItems: result.save_to_info,
             suggestedChips: result.suggested_chips,
-            proposedAction: result.proposed_action,
-            proposedActionStatus: result.proposed_action ? 'pending' : undefined,
+            hasSecurePrompt: result.open_secure_mode,
           },
         ],
       }));
 
-      if (result.open_active_card && (activeThread.activeCard || result.linkPreview)) {
-        window.setTimeout(() => handleOpenSubjectCard(false), 350);
+      if (result.open_my_info) {
+        window.setTimeout(() => {
+          setReturnToFormFromInfo(false);
+          setScreen('my_info');
+        }, 280);
+      } else if (result.open_active_card && (activeThread.activeCard || result.linkPreview)) {
+        window.setTimeout(
+          () =>
+            handleOpenSubjectCard(
+              Boolean(result.auto_fill_on_open),
+              result.open_active_card_pane ?? 'form'
+            ),
+          280
+        );
       }
     } finally {
       setIsThinking(false);
     }
-  };
-
-  const handleApproveAction = (msgId: string, action: ProposedAction) => {
-    const threadId = activeThread.id;
-
-    if (action.type === 'create_form_link') {
-      const domain =
-        action.domain || action.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
-      const isDemo = domain.includes('innovators.org/fellowship');
-      const title =
-        action.title || (isDemo ? 'Future Innovators Fellowship' : domain.split('/')[0]);
-
-      hapticSuccess();
-      updateThread(threadId, (t) => ({
-        ...t,
-        title: t.title === 'New Chat' ? title.slice(0, 32) : t.title,
-        activeCard: {
-          title,
-          domain,
-          url: isDemo ? undefined : action.url,
-          filledCount: 0,
-          totalCount: 0,
-        },
-        messages: [
-          ...t.messages.map((m) =>
-            m.id === msgId ? { ...m, proposedActionStatus: 'approved' as const } : m
-          ),
-          {
-            id: `${Date.now()}-${Math.random()}`,
-            role: 'assistant',
-            text: `Your link is ready! Tap it to open ${domain}, or tap below to fill it right away.`,
-            linkPreview: { title, domain },
-            ctaLabel: 'Open Link',
-            quickFillLabel: 'Fill my form right now',
-          },
-        ],
-      }));
-      return;
-    }
-
-    updateThread(threadId, (t) => ({
-      ...t,
-      messages: t.messages.map((m) =>
-        m.id === msgId ? { ...m, proposedActionStatus: 'approved' as const } : m
-      ),
-    }));
-
-    if (action.type === 'open_active_form') {
-      if (activeThread.activeCard) {
-        handleOpenSubjectCard(Boolean(action.auto_fill));
-      }
-    } else if (action.type === 'open_my_info') {
-      setReturnToFormFromInfo(false);
-      setScreen('my_info');
-    }
-  };
-
-  const handleDeclineAction = (msgId: string) => {
-    updateThread(activeThread.id, (t) => ({
-      ...t,
-      messages: t.messages.map((m) =>
-        m.id === msgId ? { ...m, proposedActionStatus: 'declined' as const } : m
-      ),
-    }));
-  };
-
-  const handleUploadScreenshot = (file: File) => {
-    const threadId = activeThread.id;
-    pushMessageToThread(threadId, {
-      role: 'user',
-      text: `Uploaded screenshot: ${file.name}`,
-    });
-
-    updateThread(threadId, (t) => ({
-      ...t,
-      title: t.title === 'New Chat' ? 'Scanned Flyer Application' : t.title,
-      activeCard: {
-        title: 'Future Innovators Fellowship',
-        domain: 'innovators.org/fellowship',
-        filledCount: 9,
-        totalCount: 11,
-      },
-    }));
-
-    window.setTimeout(() => {
-      pushMessageToThread(threadId, {
-        role: 'assistant',
-        text: 'I scanned your image on-device (no image sent to the cloud) and found the Future Innovators Fellowship link! Ready to open it together?',
-        ctaLabel: 'Start Filling Together',
-      });
-    }, 350);
   };
 
   const handleSaveToMyInfo = (
@@ -503,25 +506,25 @@ export const App: React.FC = () => {
     saveSettings(next);
   };
 
+  // Fixed: Truly erases all local data to a clean empty profile + fresh welcome chat!
   const handleWipeAll = () => {
     wipeVaultAndSettings();
     clearThreads();
-    const freshSeed = createSeedThread();
-    setVault(DEFAULT_VAULT_ENTRIES);
+    const freshBlank = createBlankThread();
+    setVault([]);
     setSettings(DEFAULT_SETTINGS);
-    setThreads([freshSeed]);
-    setActiveThreadId(freshSeed.id);
+    setThreads([freshBlank]);
+    setActiveThreadId(freshBlank.id);
     setScreen('chat');
   };
 
-  // Hierarchical Android hardware Back button / edge-swipe handler
   androidBackHandlerRef.current = () => {
     if (drawerOpen) {
       hapticSnap();
       setDrawerOpen(false);
       return;
     }
-    if (screen === 'my_info' || screen === 'settings') {
+    if (screen === 'my_info' || screen === 'settings' || screen === 'copy_pack') {
       hapticSnap();
       if (screen === 'my_info' && returnToFormFromInfo && activeThread.activeCard) {
         setReturnToFormFromInfo(false);
@@ -537,9 +540,7 @@ export const App: React.FC = () => {
       return;
     }
     if (screen === 'subject_card') {
-      if (backFromAssistantRef.current?.()) {
-        return;
-      }
+      if (backFromAssistantRef.current?.()) return;
       hapticSnap();
       handleExitSubjectCard();
       return;
@@ -548,20 +549,20 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="phone-viewport">
+    <div className={`phone-viewport ${screen === 'subject_card' ? 'workspace-wide' : 'content-wide'}`}>
       {!(screen === 'subject_card' && isFormFullScreen) && (
         <header className="top-bar">
           {screen === 'subject_card' ? (
             <button
               type="button"
-              className="top-left-btn"
+              className="top-left-btn mobile-only-back"
               onClick={() => {
                 setIsFormFullScreen(false);
                 handleExitSubjectCard();
               }}
             >
               <ArrowLeft size={18} />
-              <span>Chat</span>
+              <span>Home</span>
             </button>
           ) : screen === 'my_info' && returnToFormFromInfo && activeThread.activeCard ? (
             <button
@@ -575,6 +576,15 @@ export const App: React.FC = () => {
               <ArrowLeft size={18} />
               <span>Form</span>
             </button>
+          ) : screen === 'copy_pack' ? (
+            <button
+              type="button"
+              className="top-left-btn mobile-only-back"
+              onClick={() => setScreen('chat')}
+            >
+              <ArrowLeft size={18} />
+              <span>Home</span>
+            </button>
           ) : (
             <button
               type="button"
@@ -586,7 +596,53 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          <span className="brand-title">FormBuddy</span>
+          <div className="top-center-brand">
+            <span className="brand-title">FormBuddy</span>
+            <nav className="desktop-top-nav" aria-label="Primary">
+              <button
+                type="button"
+                className={`desktop-nav-pill ${screen === 'chat' ? 'active' : ''}`}
+                onClick={() => setScreen('chat')}
+              >
+                Home
+              </button>
+              <button
+                type="button"
+                className={`desktop-nav-pill ${screen === 'subject_card' ? 'active' : ''}`}
+                onClick={() =>
+                  activeThread.activeCard
+                    ? handleOpenSubjectCard(false, 'form')
+                    : handleStartPracticeForm('scholarship', false)
+                }
+              >
+                Practice Form
+              </button>
+              <button
+                type="button"
+                className={`desktop-nav-pill ${screen === 'copy_pack' ? 'active' : ''}`}
+                onClick={() => setScreen('copy_pack')}
+              >
+                Q&amp;A Copy-Pack
+              </button>
+              <button
+                type="button"
+                className={`desktop-nav-pill ${screen === 'my_info' ? 'active' : ''}`}
+                onClick={() => {
+                  setReturnToFormFromInfo(false);
+                  setScreen('my_info');
+                }}
+              >
+                My Info ({vault.length})
+              </button>
+              <button
+                type="button"
+                className={`desktop-nav-pill ${screen === 'settings' ? 'active' : ''}`}
+                onClick={() => setScreen('settings')}
+              >
+                Chrome &amp; Privacy
+              </button>
+            </nav>
+          </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {screen === 'chat' && (
@@ -605,7 +661,7 @@ export const App: React.FC = () => {
               className="private-pill"
               onClick={() => {
                 setPrivacyToast(true);
-                window.setTimeout(() => setPrivacyToast(false), 3000);
+                window.setTimeout(() => setPrivacyToast(false), 3200);
               }}
             >
               <Lock size={12} />
@@ -629,7 +685,7 @@ export const App: React.FC = () => {
             textAlign: 'center',
           }}
         >
-          Your info stays on this device. AI never sees your personal details.
+          100% On-Device Privacy: Your contact info stays on this device, and FormBuddy never submits without you.
         </div>
       )}
 
@@ -639,6 +695,7 @@ export const App: React.FC = () => {
           activeCard={activeThread.activeCard}
           draft={activeThread.draft}
           isThinking={isThinking}
+          vaultCount={vault.length}
           pendingSecureLabels={(activeThread.pendingMissingFields ?? [])
             .filter((f) => f.isSecure)
             .map((f) => f.label)}
@@ -647,10 +704,11 @@ export const App: React.FC = () => {
           }
           onSendMessage={(text) => void handleSendMessage(text)}
           onSubmitSecureEntries={handleSubmitSecureEntries}
+          onQuickSaveBasics={(entries) => setVault(bulkUpsertVaultEntries(entries))}
           onOpenSubjectCard={handleOpenSubjectCard}
-          onUploadScreenshot={handleUploadScreenshot}
-          onApproveAction={handleApproveAction}
-          onDeclineAction={handleDeclineAction}
+          onStartPracticeForm={handleStartPracticeForm}
+          onOpenCopyPack={() => setScreen('copy_pack')}
+          onOpenSettings={() => setScreen('settings')}
         />
       )}
 
@@ -664,20 +722,30 @@ export const App: React.FC = () => {
           }}
         >
           <SubjectCardWorkspace
-            key={`${activeThread.id}-${activeThread.activeCard.url ?? 'demo'}`}
+            key={`${activeThread.id}-${activeThread.activeCard.url ?? activeThread.activeCard.practiceFormId ?? 'demo'}`}
             isActive={screen === 'subject_card'}
             threadId={activeThread.id}
             domain={activeThread.activeCard.domain}
             url={activeThread.activeCard.url}
+            practiceFormId={activeThread.activeCard.practiceFormId}
+            isPractice={Boolean(activeThread.activeCard.isPractice || !activeThread.activeCard.url)}
+            initialPane={subjectInitialPane}
             autoFillOnOpen={autoFillOnOpen}
             fullScreen={isFormFullScreen}
             onFullScreenChange={setIsFormFullScreen}
+            onSwitchPracticeKind={
+              !activeThread.activeCard.url ? handleSwitchPracticeKind : undefined
+            }
             backFromAssistantRef={backFromAssistantRef}
             vault={vault}
             settings={settings}
             savedFormValues={activeThread.formValues}
+            persistedFieldChats={activeThread.fieldChats ?? {}}
             onFormValuesChange={(values) =>
               updateThread(activeThread.id, (t) => ({ ...t, formValues: values }))
+            }
+            onFieldChatsChange={(chats) =>
+              updateThread(activeThread.id, (t) => ({ ...t, fieldChats: chats }))
             }
             onSaveToMyInfo={handleSaveToMyInfo}
             onResolveVaultConflict={handleResolveVaultConflict}
@@ -700,7 +768,7 @@ export const App: React.FC = () => {
             onLoginWallDetected={(dom) => {
               pushMessageToThread(activeThread.id, {
                 role: 'assistant',
-                text: `Heads up! ${dom} looks like it requires a login first. Sign in inside the card, then tap the FormBuddy button when the form appears.`,
+                text: `Heads up! ${dom} requires a login first. Open it in Chrome with the FormBuddy Side Panel extension so you stay signed in seamlessly.`,
               });
             }}
             onBackToChatWithNote={(note) => {
@@ -713,17 +781,22 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {screen === 'copy_pack' && (
+        <CopyPackWorkspace vault={vault} settings={settings} />
+      )}
+
       {screen === 'my_info' && (
         <MyInfoView
           entries={vault}
           onUpsert={(entry) => setVault(upsertVaultEntry(entry))}
+          onBulkUpsert={(entries) => setVault(bulkUpsertVaultEntries(entries))}
           onDelete={(key) => setVault(deleteVaultEntry(key))}
           onAddByChatting={() => {
             setReturnToFormFromInfo(false);
             setScreen('chat');
             pushMessageToThread(activeThread.id, {
               role: 'assistant',
-              text: 'Just tell me what to save! For example: "My student ID is 84920" or "My GPA is 4.2".',
+              text: 'Just tell me what to remember! For example: "My university is UT Austin and my GPA is 3.9".',
             });
           }}
         />
@@ -732,12 +805,14 @@ export const App: React.FC = () => {
       {screen === 'settings' && (
         <SettingsView
           settings={settings}
+          vault={vault}
           onChange={handleSettingsChange}
+          onImportVault={(merged) => setVault(merged)}
           onWipeAll={handleWipeAll}
         />
       )}
 
-      {/* ChatGPT-Style Multi-Chat Slide-Over Drawer */}
+      {/* Slide-Over Navigation Drawer */}
       {drawerOpen && (
         <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)}>
           <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
@@ -755,10 +830,31 @@ export const App: React.FC = () => {
 
             <button type="button" className="new-chat-btn" onClick={handleCreateNewChat}>
               <Plus size={17} />
-              <span>New Chat</span>
+              <span>New Application</span>
             </button>
 
-            <div className="drawer-section-label">Your Chats</div>
+            <button
+              type="button"
+              className="drawer-item"
+              onClick={() => handleStartPracticeForm('scholarship', false)}
+            >
+              <GraduationCap size={18} color="#4f46e5" />
+              <span>Try Practice Scholarship</span>
+            </button>
+
+            <button
+              type="button"
+              className={`drawer-item ${screen === 'copy_pack' ? 'active' : ''}`}
+              onClick={() => {
+                setScreen('copy_pack');
+                setDrawerOpen(false);
+              }}
+            >
+              <FileText size={18} />
+              <span>Q&amp;A Copy-Pack</span>
+            </button>
+
+            <div className="drawer-section-label">Your Applications</div>
             <div className="drawer-thread-list">
               {threads.map((thread) => {
                 const isSelected =
@@ -778,7 +874,7 @@ export const App: React.FC = () => {
                     <MessageCircle size={15} style={{ flexShrink: 0 }} />
                     <div className="thread-row-text">
                       <div className="thread-row-title">{thread.title}</div>
-                      {thread.activeCard && (
+                      {thread.activeCard && thread.activeCard.totalCount > 0 && (
                         <div className="thread-row-sub">
                           {thread.activeCard.filledCount}/{thread.activeCard.totalCount} filled
                         </div>
@@ -803,12 +899,13 @@ export const App: React.FC = () => {
               type="button"
               className={`drawer-item ${screen === 'my_info' ? 'active' : ''}`}
               onClick={() => {
+                setReturnToFormFromInfo(false);
                 setScreen('my_info');
                 setDrawerOpen(false);
               }}
             >
               <UserRound size={18} />
-              <span>My Info</span>
+              <span>My Info ({vault.length})</span>
             </button>
 
             <button
@@ -820,13 +917,13 @@ export const App: React.FC = () => {
               }}
             >
               <Settings size={18} />
-              <span>AI & Privacy</span>
+              <span>Chrome &amp; Privacy</span>
             </button>
 
             <div className="drawer-footer">
               <strong>100% On-Device Privacy</strong>
               <br />
-              Your personal info never leaves your phone.
+              Your personal info never leaves your device without your permission.
             </div>
           </div>
         </div>

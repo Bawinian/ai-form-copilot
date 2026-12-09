@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:extension": "node scripts/build-extension.mjs",
+    "test": "node scripts/test-core.mjs",
     "preview": "vite preview",
     "cap:sync": "pnpm build && npx cap sync android"
   },

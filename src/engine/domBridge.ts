@@ -1,5 +1,5 @@
 import { resolveOptionValue } from '../services/fieldHelpers';
-import type { HydratedFieldMapping, ScrapedField } from '../types/copilot';
+import type { HydratedFieldMapping, ScrapedField, WordLimitHint } from '../types/copilot';
 
 function cleanLabelText(raw: string): string {
   return raw
@@ -11,8 +11,52 @@ function cleanLabelText(raw: string): string {
 function readLabelTextWithoutBadges(labelEl: Element | null): string {
   if (!labelEl) return '';
   const clone = labelEl.cloneNode(true) as Element;
-  clone.querySelectorAll('[data-copilot-badge]').forEach((b) => b.remove());
+  clone.querySelectorAll('[data-copilot-badge], [data-copilot-badge-layer]').forEach((b) => b.remove());
   return cleanLabelText(clone.textContent || '');
+}
+
+/**
+ * Parses word-limit hints from labels or helper text (e.g. "100-250 words", "max 300 words", "under 500 words").
+ */
+export function extractWordLimitHint(text: string): WordLimitHint | undefined {
+  if (!text) return undefined;
+  const rangeMatch = text.match(/\b(\d{2,4})\s*(?:-|–|—|to)\s*(\d{2,4})\s*words?\b/i);
+  if (rangeMatch) {
+    const min = Number(rangeMatch[1]);
+    const max = Number(rangeMatch[2]);
+    if (max >= min && max <= 5000) return { min, max };
+  }
+  const maxMatch = text.match(/\b(?:max(?:imum)?|up\s*to|under|limit(?:\s*of)?|no\s*more\s*than)\s*(\d{2,4})\s*words?\b/i);
+  if (maxMatch) {
+    const max = Number(maxMatch[1]);
+    if (max >= 10 && max <= 5000) return { max };
+  }
+  const simpleMax = text.match(/\((\d{2,4})\s*words?\s*(?:max)?\)/i);
+  if (simpleMax) {
+    const max = Number(simpleMax[1]);
+    if (max >= 10 && max <= 5000) return { max };
+  }
+  return undefined;
+}
+
+function getHelperText(el: HTMLElement, root: ParentNode): string {
+  const describedBy = el.getAttribute('aria-describedby');
+  if (describedBy) {
+    const parts = describedBy
+      .split(/\s+/)
+      .map((id) => readLabelTextWithoutBadges(root.querySelector(`#${CSS.escape(id)}`)))
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join(' ').slice(0, 220);
+  }
+  const group = el.closest('.field-group, .form-group, [role="listitem"], fieldset');
+  if (group) {
+    const hint = group.querySelector('small, .field-hint, .help-text, .form-hint, [data-field-hint]');
+    if (hint && !hint.contains(el)) {
+      const txt = readLabelTextWithoutBadges(hint);
+      if (txt && txt.length >= 4 && txt.length <= 220) return txt;
+    }
+  }
+  return '';
 }
 
 function getChoiceText(el: HTMLElement, root: ParentNode): string {
@@ -27,7 +71,17 @@ function getChoiceText(el: HTMLElement, root: ParentNode): string {
   const wrappingText = readLabelTextWithoutBadges(el.closest('label'));
   if (wrappingText) return wrappingText;
 
-  // Classic HTML forms/quizzes often put option text as the immediate text/span sibling right after <input type="radio">
+  // ARIA radio / checkbox text directly inside element or aria-label
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  if (role === 'radio' || role === 'checkbox') {
+    const aria = el.getAttribute('aria-label');
+    if (aria?.trim()) return cleanLabelText(aria);
+    const inner = readLabelTextWithoutBadges(el);
+    if (inner) return inner;
+    const dataVal = el.getAttribute('data-value');
+    if (dataVal?.trim()) return cleanLabelText(dataVal);
+  }
+
   let sib: ChildNode | null = el.nextSibling;
   while (sib) {
     if (sib.nodeType === 3) {
@@ -49,8 +103,19 @@ function getChoiceText(el: HTMLElement, root: ParentNode): string {
   return cleanLabelText((el as HTMLInputElement).value || el.getAttribute('name') || 'Option');
 }
 
-function getGroupQuestionLabel(els: HTMLInputElement[], root: ParentNode, groupName: string): string {
+function getGroupQuestionLabel(els: HTMLElement[], root: ParentNode, groupName: string): string {
   const first = els[0];
+  const radioGroup = first.closest('[role="radiogroup"], [role="group"]');
+  const labelledBy = radioGroup?.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const lbl = readLabelTextWithoutBadges(
+      root.querySelector(`#${CSS.escape(labelledBy.split(/\s+/)[0])}`)
+    );
+    if (lbl) return lbl;
+  }
+  const groupAria = radioGroup?.getAttribute('aria-label');
+  if (groupAria?.trim()) return cleanLabelText(groupAria);
+
   const fieldset = first.closest('fieldset');
   const legend = fieldset?.querySelector('legend');
   if (legend) {
@@ -58,7 +123,6 @@ function getGroupQuestionLabel(els: HTMLInputElement[], root: ParentNode, groupN
     if (txt) return txt;
   }
 
-  // Look for a question container (e.g., quiz div/tr/section) and grab its heading/prompt element
   const row = first.closest('tr');
   if (row) {
     const firstCell = row.querySelector('th, td');
@@ -68,17 +132,16 @@ function getGroupQuestionLabel(els: HTMLInputElement[], root: ParentNode, groupN
     }
   }
 
-  const container = first.closest('div, section, li, article, p');
+  const container = first.closest('[role="listitem"], .field-group, div, section, li, article, p');
   if (container) {
     const promptEl = container.querySelector(
-      'h1, h2, h3, h4, h5, p, legend, strong, [class*="question"], [class*="prompt"], [class*="title"], [class*="label"]'
+      '[role="heading"], h1, h2, h3, h4, h5, label, p, legend, strong, [class*="question"], [class*="prompt"], [class*="title"], [class*="label"]'
     );
     if (promptEl && !promptEl.contains(first)) {
       const txt = readLabelTextWithoutBadges(promptEl);
       if (txt && txt.length >= 3 && txt.length <= 240) return txt;
     }
 
-    // Check immediate previous sibling element of container or first radio's wrapper
     const prevEl = container.previousElementSibling;
     if (prevEl && /^H[1-6]|P|LABEL|LEGEND|STRONG|DIV$/i.test(prevEl.tagName)) {
       const txt = readLabelTextWithoutBadges(prevEl);
@@ -94,17 +157,6 @@ function getGroupQuestionLabel(els: HTMLInputElement[], root: ParentNode, groupN
     if (txt && txt.length >= 3 && txt.length <= 200) return txt;
   }
 
-  // Check aria-labelledby on parent radiogroup
-  const radioGroup = first.closest('[role="radiogroup"], [role="group"]');
-  const labelledBy = radioGroup?.getAttribute('aria-labelledby');
-  if (labelledBy) {
-    const lbl = readLabelTextWithoutBadges(root.querySelector(`#${CSS.escape(labelledBy.split(/\s+/)[0])}`));
-    if (lbl) return lbl;
-  }
-  const groupAria = radioGroup?.getAttribute('aria-label');
-  if (groupAria?.trim()) return cleanLabelText(groupAria);
-
-  // Quiz pages (like W3Schools) often place the question <p id="qtext"> or <h3> immediately before <form>
   const formEl = first.closest('form');
   const beforeForm = formEl?.previousElementSibling;
   if (beforeForm && /^H[1-6]|P|DIV|LEGEND|STRONG$/i.test(beforeForm.tagName)) {
@@ -137,7 +189,19 @@ function getFieldLabel(el: HTMLElement, root: ParentNode): string {
   const wrappingText = readLabelTextWithoutBadges(el.closest('label'));
   if (wrappingText) return wrappingText;
 
-  // Table-based forms (e.g. <tr><td>Label</td><td><input></td></tr>)
+  const ariaLabel = el.getAttribute('aria-label');
+  if (ariaLabel?.trim()) return cleanLabelText(ariaLabel);
+
+  // Google Forms / modern card wrappers with [role="heading"]
+  const listItem = el.closest('[role="listitem"], .field-group, .form-group');
+  if (listItem) {
+    const heading = listItem.querySelector('[role="heading"], label, .field-label');
+    if (heading && !heading.contains(el)) {
+      const txt = readLabelTextWithoutBadges(heading);
+      if (txt && txt.length <= 200) return txt;
+    }
+  }
+
   const cell = el.closest('td');
   const prevCell = cell?.previousElementSibling;
   if (prevCell && (prevCell.tagName === 'TD' || prevCell.tagName === 'TH')) {
@@ -145,61 +209,156 @@ function getFieldLabel(el: HTMLElement, root: ParentNode): string {
     if (cellText && cellText.length <= 120) return cellText;
   }
 
-  const ariaLabel = el.getAttribute('aria-label');
-  if (ariaLabel?.trim()) return cleanLabelText(ariaLabel);
-
-  const placeholder = el.getAttribute('placeholder');
+  const placeholder = el.getAttribute('placeholder') || el.getAttribute('data-placeholder');
   if (placeholder?.trim()) return cleanLabelText(placeholder);
 
   return cleanLabelText(el.getAttribute('name') || id || 'Unnamed Field');
 }
 
-function buildUniqueSelector(el: HTMLElement, index: number, forceIdx = false): string {
+/**
+ * Safe Shadow-DOM-aware element lookup supporting both standard CSS selectors
+ * and FormBuddy's unique `data-copilot-idx` fallback for duplicate `name[]` fields.
+ */
+export function queryFieldElement<T extends HTMLElement = HTMLElement>(
+  root: ParentNode,
+  selector: string
+): T | null {
+  try {
+    const direct = root.querySelector<T>(selector);
+    if (direct) return direct;
+  } catch {
+    return null;
+  }
+
+  // Fallback walk into open shadowRoots (ignoring FormBuddy's own badge layer)
+  const walker = (node: ParentNode): T | null => {
+    const children = Array.from(node.querySelectorAll<HTMLElement>('*'));
+    for (const child of children) {
+      if (child.hasAttribute(BADGE_LAYER_ATTR)) continue;
+      if (child.shadowRoot) {
+        const match = child.shadowRoot.querySelector<T>(selector);
+        if (match) return match;
+        const deep = walker(child.shadowRoot);
+        if (deep) return deep;
+      }
+    }
+    return null;
+  };
+  return walker(root);
+}
+
+function buildUniqueSelector(
+  el: HTMLElement,
+  root: ParentNode,
+  index: number,
+  forceIdx = false
+): string {
+  const existingIdx = el.getAttribute('data-copilot-idx');
+  if (existingIdx && forceIdx) {
+    return `${el.tagName.toLowerCase()}[data-copilot-idx="${existingIdx}"]`;
+  }
+
   const id = el.getAttribute('id');
-  if (id) return `#${CSS.escape(id)}`;
+  if (id && !forceIdx) {
+    const candidate = `#${CSS.escape(id)}`;
+    try {
+      if (root.querySelectorAll(candidate).length === 1) return candidate;
+    } catch {
+      // fall through
+    }
+  }
 
   const name = el.getAttribute('name');
   const tag = el.tagName.toLowerCase();
   if (name && !forceIdx) {
     const val = (el as HTMLInputElement).value;
     const type = (el.getAttribute('type') || '').toLowerCase();
-    if ((type === 'radio' || type === 'checkbox') && val) {
-      return `${tag}[name="${CSS.escape(name)}"][value="${CSS.escape(val)}"]`;
+    const candidate =
+      (type === 'radio' || type === 'checkbox') && val
+        ? `${tag}[name="${CSS.escape(name)}"][value="${CSS.escape(val)}"]`
+        : `${tag}[name="${CSS.escape(name)}"]`;
+    try {
+      // Verify uniqueness! Repeatable fields like name="school[]" get unique data-copilot-idx instead of clobbering #1.
+      if (root.querySelectorAll(candidate).length === 1) return candidate;
+    } catch {
+      // fall through
     }
-    return `${tag}[name="${CSS.escape(name)}"]`;
   }
 
-  el.setAttribute('data-copilot-idx', String(index));
-  return `${tag}[data-copilot-idx="${index}"]`;
+  const idxVal = existingIdx || String(index);
+  el.setAttribute('data-copilot-idx', idxVal);
+  return `${tag}[data-copilot-idx="${idxVal}"]`;
 }
 
-/**
- * Extracts minimal, sanitized page title/heading for on-demand `need_context` pulls only.
- */
 export function extractPageTitleHint(root: ParentNode): string {
   const rootEl = root as HTMLElement;
   const doc = rootEl.ownerDocument ?? document;
-  const h1 = readLabelTextWithoutBadges(root.querySelector('h1, h2, legend'));
+  const h1 = readLabelTextWithoutBadges(root.querySelector('h1, h2, legend, [role="heading"]'));
   const title = cleanLabelText(doc.title || '');
   return (h1 || title).slice(0, 120);
 }
 
+/**
+ * Collects elements across the root and any open Shadow DOMs (skipping FormBuddy's own overlay).
+ */
+function collectFormElements(root: ParentNode): HTMLElement[] {
+  const selector = [
+    'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"])',
+    'textarea',
+    'select',
+    '[contenteditable="true"]',
+    '[role="textbox"]:not(input):not(textarea)',
+    '[role="radiogroup"]',
+  ].join(', ');
+
+  const collected: HTMLElement[] = [];
+  const walk = (node: ParentNode) => {
+    const matches = Array.from(node.querySelectorAll<HTMLElement>(selector));
+    for (const m of matches) {
+      if (m.closest(`[${BADGE_LAYER_ATTR}]`)) continue;
+      collected.push(m);
+    }
+    const all = Array.from(node.querySelectorAll<HTMLElement>('*'));
+    for (const el of all) {
+      if (el.hasAttribute(BADGE_LAYER_ATTR)) continue;
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(root);
+  return collected;
+}
+
+/**
+ * Universal Semantic Form Scraper (v2):
+ * Supports native inputs, selects, textareas, radio/checkbox groups, file uploads,
+ * Google-Forms-style ARIA radiogroups, contenteditable rich-text essay boxes,
+ * duplicate name[] arrays, helper text, and word-limit hints.
+ */
 export function scrapeFormFields(root: ParentNode): ScrapedField[] {
   const rootEl = root as HTMLElement;
   const rootVisible =
     typeof rootEl.getBoundingClientRect === 'function' && rootEl.getBoundingClientRect().width > 0;
 
-  const rawElements = Array.from(
-    root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-      'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="file"]), textarea, select'
-    )
-  );
+  const rawElements = collectFormElements(root);
 
   const elements = rawElements.filter((el) => {
-    if (el.disabled) return false;
-    if ('readOnly' in el && el.readOnly) return false;
+    if ((el as HTMLInputElement).disabled) return false;
+    if ('readOnly' in el && (el as HTMLInputElement).readOnly) return false;
+    if (el.getAttribute('aria-disabled') === 'true') return false;
+
+    const tag = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') || '').toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
-    // Skip site-wide header/navbar search bars & theme toggles outside the actual form content
+
+    // Skip radiogroups that simply wrap native <input type="radio"> (those are grouped below)
+    if (role === 'radiogroup' && el.querySelector('input[type="radio"]')) {
+      return false;
+    }
+    // Skip empty radiogroups with no ARIA radios inside
+    if (role === 'radiogroup' && el.querySelectorAll('[role="radio"]').length === 0) {
+      return false;
+    }
+
     const inSiteChrome = Boolean(
       el.closest('nav, header, footer, [role="navigation"], [role="search"], #topnav, #pagetop, .topnav, .w3-bar')
     );
@@ -207,14 +366,26 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       return false;
     }
     if (type === 'search' && rawElements.length > 1) return false;
-    if (rootVisible) {
+
+    if (rootVisible && tag !== 'input') {
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return false;
+    } else if (rootVisible && type !== 'file') {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return false;
+    } else if (rootVisible && type === 'file') {
+      // Custom file upload widgets often visually hide the <input type="file"> inside a visible <label>
+      const rect = el.getBoundingClientRect();
+      const wrapLabel = el.closest('label, .file-upload-box, .field-group');
+      const wrapRect = wrapLabel?.getBoundingClientRect();
+      const hasVisibleWrapper = Boolean(wrapRect && wrapRect.width > 0 && wrapRect.height > 0);
+      if (rect.width === 0 && rect.height === 0 && !hasVisibleWrapper) return false;
     }
+
     return true;
   });
 
-  // Pre-count named radio & multi-checkbox groups so we collapse them into single logical questions
+  // Pre-count named native radio & multi-checkbox groups
   const namedGroupBuckets = new Map<string, HTMLInputElement[]>();
   elements.forEach((el) => {
     if (el.tagName.toLowerCase() !== 'input') return;
@@ -231,13 +402,99 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
 
   const handledGroups = new Set<string>();
   const fields: ScrapedField[] = [];
+  let idxCounter = 1;
 
-  elements.forEach((el, index) => {
-    const tagName = el.tagName.toLowerCase() as 'input' | 'textarea' | 'select';
+  elements.forEach((el) => {
+    const index = idxCounter++;
+    const tagLower = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') || '').toLowerCase();
+
+    // 1. ARIA Radio Group (e.g. Google Forms, Radix, custom portals)
+    if (role === 'radiogroup') {
+      const ariaRadios = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]'));
+      if (ariaRadios.length === 0) return;
+      const groupChoices = ariaRadios.map((radio, rIdx) => {
+        const sel = buildUniqueSelector(radio, root, index * 100 + rIdx, true);
+        const choiceLabel = getChoiceText(radio, root);
+        const val = radio.getAttribute('data-value') || choiceLabel;
+        const checked = radio.getAttribute('aria-checked') === 'true';
+        return { selector: sel, value: val, label: choiceLabel, checked };
+      });
+      const checkedChoice = groupChoices.find((c) => c.checked);
+      const groupLabel = getGroupQuestionLabel(ariaRadios, root, el.getAttribute('aria-label') || 'Choice');
+      const helperText = getHelperText(el, root);
+      const groupSel = buildUniqueSelector(el, root, index);
+
+      fields.push({
+        selector: groupSel,
+        id: el.id || '',
+        name: el.getAttribute('data-name') || '',
+        type: 'aria_radio_group',
+        tagName: 'aria',
+        label: groupLabel,
+        placeholder: '',
+        helperText,
+        required: el.getAttribute('aria-required') === 'true',
+        currentValue: checkedChoice?.label || '',
+        options: groupChoices.map((c) => c.label),
+        selectOptions: groupChoices.map((c) => ({ value: c.value, label: c.label })),
+        groupChoices,
+        checked: Boolean(checkedChoice),
+      });
+      return;
+    }
+
+    // 2. ContentEditable / Rich-Text Essay Box (Quill, TinyMCE, Submittable, ProseMirror)
+    if (el.getAttribute('contenteditable') === 'true' || (role === 'textbox' && tagLower !== 'input' && tagLower !== 'textarea')) {
+      const sel = buildUniqueSelector(el, root, index);
+      const label = getFieldLabel(el, root);
+      const helperText = getHelperText(el, root);
+      const wordLimit = extractWordLimitHint(`${label} ${helperText} ${el.getAttribute('data-placeholder') || ''}`);
+      fields.push({
+        selector: sel,
+        id: el.id || '',
+        name: el.getAttribute('name') || el.getAttribute('data-name') || '',
+        type: 'contenteditable',
+        tagName: 'contenteditable',
+        label,
+        placeholder: el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || '',
+        helperText,
+        wordLimit,
+        required: el.getAttribute('aria-required') === 'true',
+        currentValue: (el.innerText || el.textContent || '').trim(),
+      });
+      return;
+    }
+
+    const tagName = tagLower as 'input' | 'textarea' | 'select';
     const inputType = tagName === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tagName;
     const name = el.getAttribute('name')?.trim() || '';
 
-    // Collapse radio groups (always) and multi-checkbox groups (>= 2 sharing name) into ONE logical field
+    // 3. First-Class File Upload Field (never silently drop!)
+    if (tagName === 'input' && inputType === 'file') {
+      const fileInput = el as HTMLInputElement;
+      const sel = buildUniqueSelector(el, root, index);
+      const label = getFieldLabel(el, root);
+      const helperText = getHelperText(el, root);
+      const fileName = fileInput.files?.[0]?.name || '';
+      fields.push({
+        selector: sel,
+        id: el.id || '',
+        name,
+        type: 'file',
+        tagName: 'input',
+        label,
+        placeholder: '',
+        helperText,
+        accept: el.getAttribute('accept') || undefined,
+        required: el.hasAttribute('required') || el.getAttribute('aria-required') === 'true',
+        currentValue: fileName,
+        isFileUpload: true,
+      });
+      return;
+    }
+
+    // 4. Native Radio Groups & Multi-Checkbox Groups
     if (tagName === 'input' && name && (inputType === 'radio' || inputType === 'checkbox')) {
       const bucketKey = `${inputType}::${name}`;
       const members = namedGroupBuckets.get(bucketKey) ?? [];
@@ -248,7 +505,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
         handledGroups.add(bucketKey);
 
         const groupChoices = members.map((member, mIdx) => {
-          const sel = buildUniqueSelector(member, index * 100 + mIdx);
+          const sel = buildUniqueSelector(member, root, index * 100 + mIdx);
           const choiceLabel = getChoiceText(member, root);
           const val = member.value && member.value !== 'on' ? member.value : choiceLabel;
           return {
@@ -259,9 +516,10 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
           };
         });
 
-        const checkedValues = groupChoices.filter((c) => c.checked).map((c) => c.value);
+        const checkedChoices = groupChoices.filter((c) => c.checked);
         const selectOptions = groupChoices.map((c) => ({ value: c.value, label: c.label }));
         const groupLabel = getGroupQuestionLabel(members, root, name);
+        const helperText = getHelperText(members[0], root);
 
         fields.push({
           selector: groupChoices[0].selector,
@@ -271,23 +529,23 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
           tagName: 'input',
           label: groupLabel,
           placeholder: '',
+          helperText,
           required: members.some((m) => m.hasAttribute('required')),
           currentValue:
-            inputType === 'radio' ? checkedValues[0] || '' : checkedValues.join(', '),
+            inputType === 'radio'
+              ? checkedChoices[0]?.label || ''
+              : checkedChoices.map((c) => c.label).join(', '),
           options: groupChoices.map((c) => c.label),
           selectOptions,
           groupName: name,
           groupChoices,
-          checked: checkedValues.length > 0,
+          checked: checkedChoices.length > 0,
         });
         return;
       }
     }
 
-    if (!el.getAttribute('id') && !name) {
-      el.setAttribute('data-copilot-idx', String(index));
-    }
-
+    // 5. Standard Input, Select, Textarea
     const selectOptions =
       tagName === 'select'
         ? Array.from((el as HTMLSelectElement).options).map((opt) => ({
@@ -295,26 +553,35 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
             label: opt.text.trim() || opt.value,
           }))
         : undefined;
-    const options = selectOptions
-      ? selectOptions.map((o) => o.label).filter(Boolean)
-      : undefined;
+    const options = selectOptions ? selectOptions.map((o) => o.label).filter(Boolean) : undefined;
     const isCheckable = inputType === 'checkbox' || inputType === 'radio';
+    const label = getFieldLabel(el, root);
+    const helperText = getHelperText(el, root);
+    const placeholder = el.getAttribute('placeholder') || '';
+    const wordLimit =
+      tagName === 'textarea' ? extractWordLimitHint(`${label} ${helperText} ${placeholder}`) : undefined;
 
     fields.push({
-      selector: buildUniqueSelector(el, index),
+      selector: buildUniqueSelector(el, root, index),
       id: el.id || '',
       name,
       type: inputType,
       tagName,
-      label: getFieldLabel(el, root),
-      placeholder: el.getAttribute('placeholder') || '',
+      label,
+      placeholder,
+      helperText,
+      wordLimit,
       autocomplete: el.getAttribute('autocomplete') || '',
       maxLength:
-        'maxLength' in el && typeof el.maxLength === 'number' && el.maxLength > 0
-          ? el.maxLength
+        'maxLength' in el && typeof (el as HTMLInputElement).maxLength === 'number' && (el as HTMLInputElement).maxLength > 0
+          ? (el as HTMLInputElement).maxLength
           : undefined,
-      required: el.hasAttribute('required'),
-      currentValue: el.value || '',
+      required: el.hasAttribute('required') || el.getAttribute('aria-required') === 'true',
+      currentValue: isCheckable
+        ? (el as HTMLInputElement).checked
+          ? (el as HTMLInputElement).value || 'true'
+          : ''
+        : (el as HTMLInputElement).value || '',
       options,
       selectOptions,
       checked: isCheckable ? (el as HTMLInputElement).checked : undefined,
@@ -325,23 +592,33 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
 }
 
 /**
- * Modern Framework Input Dispatch (React / Angular / Vue compatible, iframe-safe)
- * + Visual Safety Review color coding:
- *   - Green (#10B981): Verified exact match from Local Vault
- *   - Amber (#F59E0B): AI-drafted or transformed response
+ * Modern Framework Input Dispatch (React / Angular / Vue / iframe / contenteditable compatible)
  */
 export function injectInputValue(
-  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  element: HTMLElement,
   value: string,
   isAiGenerated: boolean
 ): void {
   const tag = element.tagName.toUpperCase();
   const inputType = tag === 'INPUT' ? (element as HTMLInputElement).type.toLowerCase() : '';
-  if (inputType === 'file') {
-    return;
-  }
+  if (inputType === 'file') return;
 
   const view = element.ownerDocument?.defaultView ?? window;
+
+  // ContentEditable rich-text essay boxes
+  if (
+    element.getAttribute('contenteditable') === 'true' ||
+    (element.getAttribute('role') === 'textbox' && tag !== 'INPUT' && tag !== 'TEXTAREA')
+  ) {
+    element.textContent = value;
+    element.dispatchEvent(new view.Event('input', { bubbles: true }));
+    element.dispatchEvent(new view.Event('change', { bubbles: true }));
+    element.dispatchEvent(new view.Event('blur', { bubbles: true }));
+    element.style.borderColor = isAiGenerated ? '#F59E0B' : '#10B981';
+    element.style.backgroundColor = isAiGenerated ? '#FFFBEB' : '#ECFDF5';
+    element.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+    return;
+  }
 
   if (inputType === 'checkbox' || inputType === 'radio') {
     const inputEl = element as HTMLInputElement;
@@ -354,6 +631,7 @@ export function injectInputValue(
     return;
   }
 
+  const formEl = element as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   let finalValue = value;
   if (tag === 'SELECT') {
     const selectEl = element as HTMLSelectElement;
@@ -373,24 +651,25 @@ export function injectInputValue(
 
   const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
   if (nativeSetter) {
-    nativeSetter.call(element, finalValue);
+    nativeSetter.call(formEl, finalValue);
   } else {
-    element.value = finalValue;
+    formEl.value = finalValue;
   }
 
-  element.dispatchEvent(new view.Event('input', { bubbles: true }));
-  element.dispatchEvent(new view.Event('change', { bubbles: true }));
-  element.dispatchEvent(new view.Event('blur', { bubbles: true }));
+  formEl.dispatchEvent(new view.Event('input', { bubbles: true }));
+  formEl.dispatchEvent(new view.Event('change', { bubbles: true }));
+  formEl.dispatchEvent(new view.Event('blur', { bubbles: true }));
 
   const borderColor = isAiGenerated ? '#F59E0B' : '#10B981';
   const bgTint = isAiGenerated ? '#FFFBEB' : '#ECFDF5';
-  element.style.borderColor = borderColor;
-  element.style.backgroundColor = bgTint;
-  element.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+  formEl.style.borderColor = borderColor;
+  formEl.style.backgroundColor = bgTint;
+  formEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
 }
 
 /**
- * Group-aware injection helper supporting text, select, single checkbox, radio_group, and checkbox_group.
+ * Group-aware & ARIA-aware injection helper supporting text, select, single checkbox,
+ * native radio_group, checkbox_group, aria_radio_group, and contenteditable rich-text boxes.
  */
 export function injectFieldValue(
   root: ParentNode,
@@ -398,6 +677,35 @@ export function injectFieldValue(
   value: string,
   isAiGenerated: boolean
 ): boolean {
+  if (field.type === 'file' || field.isFileUpload) return false;
+
+  if (field.type === 'aria_radio_group' && field.groupChoices?.length) {
+    const resolved = resolveOptionValue(value, field.selectOptions);
+    const targetChoice =
+      field.groupChoices.find(
+        (c) =>
+          c.value.trim().toLowerCase() === resolved.trim().toLowerCase() ||
+          c.label.trim().toLowerCase() === resolved.trim().toLowerCase()
+      ) ??
+      field.groupChoices.find((c) =>
+        c.label.trim().toLowerCase().includes(value.trim().toLowerCase())
+      );
+
+    if (!targetChoice) return false;
+    const radioEl = queryFieldElement(root, targetChoice.selector);
+    if (!radioEl) return false;
+
+    for (const c of field.groupChoices) {
+      const node = queryFieldElement(root, c.selector);
+      if (node) {
+        node.setAttribute('aria-checked', c.selector === targetChoice.selector ? 'true' : 'false');
+      }
+    }
+    radioEl.click();
+    radioEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+    return true;
+  }
+
   if (field.type === 'radio_group' && field.groupChoices?.length) {
     const resolved = resolveOptionValue(value, field.selectOptions);
     const targetChoice =
@@ -405,10 +713,13 @@ export function injectFieldValue(
         (c) =>
           c.value.trim().toLowerCase() === resolved.trim().toLowerCase() ||
           c.label.trim().toLowerCase() === resolved.trim().toLowerCase()
-      ) ?? field.groupChoices.find((c) => c.label.trim().toLowerCase().includes(value.trim().toLowerCase()));
+      ) ??
+      field.groupChoices.find((c) =>
+        c.label.trim().toLowerCase().includes(value.trim().toLowerCase())
+      );
 
     if (!targetChoice) return false;
-    const radioEl = root.querySelector<HTMLInputElement>(targetChoice.selector);
+    const radioEl = queryFieldElement<HTMLInputElement>(root, targetChoice.selector);
     if (!radioEl) return false;
 
     const view = radioEl.ownerDocument?.defaultView ?? window;
@@ -431,7 +742,7 @@ export function injectFieldValue(
 
     let anyMatched = false;
     for (const choice of field.groupChoices) {
-      const cbEl = root.querySelector<HTMLInputElement>(choice.selector);
+      const cbEl = queryFieldElement<HTMLInputElement>(root, choice.selector);
       if (!cbEl) continue;
       const shouldCheck =
         wantedValues.has(choice.value.trim().toLowerCase()) ||
@@ -452,28 +763,38 @@ export function injectFieldValue(
     return anyMatched;
   }
 
-  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    field.selector
-  );
+  const el = queryFieldElement(root, field.selector);
   if (!el) return false;
   injectInputValue(el, value, isAiGenerated);
   return true;
 }
 
-export function clearInputValue(
-  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-): void {
+export function clearInputValue(element: HTMLElement): void {
   const tag = element.tagName.toUpperCase();
   const inputType = tag === 'INPUT' ? (element as HTMLInputElement).type.toLowerCase() : '';
   if (inputType === 'file') return;
 
   const view = element.ownerDocument?.defaultView ?? window;
 
+  if (
+    element.getAttribute('contenteditable') === 'true' ||
+    (element.getAttribute('role') === 'textbox' && tag !== 'INPUT' && tag !== 'TEXTAREA')
+  ) {
+    element.textContent = '';
+    element.dispatchEvent(new view.Event('input', { bubbles: true }));
+    element.dispatchEvent(new view.Event('change', { bubbles: true }));
+    element.style.borderColor = '';
+    element.style.backgroundColor = '';
+    delete element.dataset.copilotStatus;
+    return;
+  }
+
   if (inputType === 'checkbox' || inputType === 'radio') {
     const inputEl = element as HTMLInputElement;
     inputEl.checked = false;
     inputEl.dispatchEvent(new view.Event('change', { bubbles: true }));
   } else {
+    const formEl = element as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
     const proto =
       tag === 'TEXTAREA'
         ? view.HTMLTextAreaElement.prototype
@@ -482,12 +803,12 @@ export function clearInputValue(
           : view.HTMLInputElement.prototype;
     const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     if (nativeSetter) {
-      nativeSetter.call(element, '');
+      nativeSetter.call(formEl, '');
     } else {
-      element.value = '';
+      formEl.value = '';
     }
-    element.dispatchEvent(new view.Event('input', { bubbles: true }));
-    element.dispatchEvent(new view.Event('change', { bubbles: true }));
+    formEl.dispatchEvent(new view.Event('input', { bubbles: true }));
+    formEl.dispatchEvent(new view.Event('change', { bubbles: true }));
   }
 
   element.style.borderColor = '';
@@ -496,16 +817,27 @@ export function clearInputValue(
 }
 
 export function clearFieldValue(root: ParentNode, field: ScrapedField): void {
+  if (field.type === 'file' || field.isFileUpload) return;
+
+  if (field.type === 'aria_radio_group' && field.groupChoices?.length) {
+    for (const choice of field.groupChoices) {
+      const node = queryFieldElement(root, choice.selector);
+      if (node) {
+        node.setAttribute('aria-checked', 'false');
+        delete node.dataset.copilotStatus;
+      }
+    }
+    return;
+  }
+
   if ((field.type === 'radio_group' || field.type === 'checkbox_group') && field.groupChoices?.length) {
     for (const choice of field.groupChoices) {
-      const inputEl = root.querySelector<HTMLInputElement>(choice.selector);
+      const inputEl = queryFieldElement<HTMLInputElement>(root, choice.selector);
       if (inputEl) clearInputValue(inputEl);
     }
     return;
   }
-  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    field.selector
-  );
+  const el = queryFieldElement(root, field.selector);
   if (el) clearInputValue(el);
 }
 
@@ -526,9 +858,7 @@ export function applyHydratedMappings(
       continue;
     }
 
-    const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-      mapping.selector
-    );
+    const el = queryFieldElement(root, mapping.selector);
     if (!el) continue;
     injectInputValue(el, mapping.hydratedValue, mapping.is_ai_generated);
     appliedCount += 1;
@@ -551,35 +881,36 @@ export function clearActiveFieldHighlight(root: ParentNode): void {
 
 export function scrollAndHighlightField(root: ParentNode, selector: string): boolean {
   clearActiveFieldHighlight(root);
-  const el = root.querySelector<HTMLElement>(selector);
+  const el = queryFieldElement(root, selector);
   if (!el) return false;
 
-  el.dataset.copilotPrevOutline = el.style.outline;
-  el.dataset.copilotPrevOutlineOffset = el.style.outlineOffset;
-  el.dataset.copilotPrevBoxShadow = el.style.boxShadow;
-  el.dataset.copilotActive = 'true';
+  const target =
+    (el as HTMLInputElement).type === 'file' && el.getBoundingClientRect().width === 0
+      ? (el.closest('label, .file-upload-box, .field-group') as HTMLElement) || el
+      : el;
 
-  const doc = el.ownerDocument ?? document;
+  target.dataset.copilotPrevOutline = target.style.outline;
+  target.dataset.copilotPrevOutlineOffset = target.style.outlineOffset;
+  target.dataset.copilotPrevBoxShadow = target.style.boxShadow;
+  target.dataset.copilotActive = 'true';
+
+  const doc = target.ownerDocument ?? document;
   const view = doc.defaultView ?? window;
   if (doc !== document) {
-    const rect = el.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
     const targetTop = Math.max(0, view.scrollY + rect.top - 72);
     view.scrollTo({ top: targetTop, behavior: 'smooth' });
   } else {
-    el.style.scrollMarginTop = '56px';
-    el.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
+    target.style.scrollMarginTop = '72px';
+    target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
   }
-  el.style.outline = '1.5px solid rgba(15, 23, 42, 0.28)';
-  el.style.outlineOffset = '1px';
-  el.style.boxShadow = '0 0 0 3px rgba(15, 23, 42, 0.06)';
+  target.style.outline = '2px solid rgba(79, 70, 229, 0.55)';
+  target.style.outlineOffset = '2px';
+  target.style.boxShadow = '0 0 0 4px rgba(79, 70, 229, 0.14)';
 
   return true;
 }
 
-/**
- * Locates the primary submit/next/send button on the form, smoothly scrolls it into clear view,
- * and spotlights it with a glowing emerald ring so the user can tap it immediately.
- */
 export function scrollAndHighlightSubmitButton(root: ParentNode): boolean {
   clearActiveFieldHighlight(root);
 
@@ -589,14 +920,14 @@ export function scrollAndHighlightSubmitButton(root: ParentNode): boolean {
     return rect.width > 0 && rect.height > 0;
   };
 
-  // 1. Explicit submit buttons first
   const explicitSubmits = Array.from(
     root.querySelectorAll<HTMLElement>('button[type="submit"], input[type="submit"]')
   ).filter(isVisibleButton);
 
-  // 2. Semantic submit/next/finish/apply/check buttons inside forms or main content
   const semanticBtns = Array.from(
-    root.querySelectorAll<HTMLElement>('form button, form input[type="button"], form a[role="button"], button')
+    root.querySelectorAll<HTMLElement>(
+      'form button, form input[type="button"], form a[role="button"], [role="button"], button'
+    )
   ).filter((el) => {
     if (!isVisibleButton(el)) return false;
     if (el.closest('nav, header, footer, #topnav, #pagetop, .topnav')) return false;
@@ -606,7 +937,6 @@ export function scrollAndHighlightSubmitButton(root: ParentNode): boolean {
     );
   });
 
-  // 3. Fallback: last visible button inside a <form>
   const formButtons = Array.from(root.querySelectorAll<HTMLElement>('form button')).filter(
     isVisibleButton
   );
@@ -648,26 +978,24 @@ export function detectLoginWall(root: ParentNode): boolean {
     'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select'
   );
 
-  // Small form with a password field (e.g. email/username + password + optional remember-me)
   if (visibleInputs.length <= 4) {
     return true;
   }
 
-  // Check page/form text for explicit sign-in wall cues without signup/register cues
   const textSample = (root.textContent || '').slice(0, 1200).toLowerCase();
   const hasLoginCue = /\b(sign in|log in|login to continue|forgot password)\b/i.test(textSample);
   const hasRegisterCue = /\b(create account|sign up|registration form|register now)\b/i.test(textSample);
   return hasLoginCue && !hasRegisterCue;
 }
 
-export function applyBottomClearance(root: ParentNode, clearance = '50vh'): void {
+export function applyBottomClearance(root: ParentNode, clearance = '120px'): void {
   const el = root as HTMLElement;
   if (el && el.style) {
     el.style.paddingBottom = clearance;
   }
 }
 
-export type FieldBadgeStatus = 'empty' | 'vault' | 'ai';
+export type FieldBadgeStatus = 'empty' | 'vault' | 'ai' | 'file';
 
 export interface FocusedFieldActionOptions {
   selector: string;
@@ -683,9 +1011,7 @@ const BADGE_LAYER_ATTR = 'data-copilot-badge-layer';
 
 /**
  * Zero-mutation Paint-by-Numbers circle badges (1, 2, 3...) and focused-input action pill
- * rendered in a detached Shadow DOM overlay layer using getBoundingClientRect() — never injects
- * children into host form containers and shields styles from host CSS, so it cannot break
- * React/Vue/Angular reconciliation, Flexbox/Grid layouts, or login walls.
+ * rendered in a detached Shadow DOM overlay layer using getBoundingClientRect().
  */
 export function syncFieldNumberBadges(
   root: ParentNode,
@@ -702,12 +1028,10 @@ export function syncFieldNumberBadges(
   const rootEl = root as HTMLElement;
   const doc = rootEl.ownerDocument ?? document;
   const view = doc.defaultView ?? window;
-  const isIframeDoc = doc !== document;
+  const isFullPageDoc = doc !== document || rootEl === doc.body;
 
-  // For iframe docs, use a viewport-fixed overlay on documentElement (auto-clipped to iframe).
-  // For inline DemoPortal, use a relative overlay on the form root (auto-scrolls & clips inside card).
-  const hostContainer = isIframeDoc ? doc.documentElement : rootEl;
-  if (!isIframeDoc && getComputedStyle(rootEl).position === 'static') {
+  const hostContainer = isFullPageDoc ? doc.documentElement : rootEl;
+  if (!isFullPageDoc && getComputedStyle(rootEl).position === 'static') {
     rootEl.style.position = 'relative';
   }
 
@@ -716,7 +1040,7 @@ export function syncFieldNumberBadges(
     host = doc.createElement('div');
     host.setAttribute(BADGE_LAYER_ATTR, 'true');
     host.setAttribute('aria-hidden', 'true');
-    host.style.cssText = isIframeDoc
+    host.style.cssText = isFullPageDoc
       ? 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;'
       : 'all:initial;position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;z-index:15;overflow:visible;';
     if (typeof host.attachShadow === 'function') {
@@ -743,17 +1067,11 @@ export function syncFieldNumberBadges(
           line-height: 1;
           pointer-events: none;
           user-select: none;
-          transition: background 0.15s ease, box-shadow 0.15s ease;
+          transition: background 0.15s ease, transform 0.15s ease;
         }
         @keyframes fbPillPop {
-          from {
-            opacity: 0;
-            transform: translateY(5px) scale(0.92);
-          }
-          to {
-            opacity: 1;
-            transform: translateY(0) scale(1);
-          }
+          from { opacity: 0; transform: translateY(5px) scale(0.92); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
         }
         .fb-focus-pill {
           all: initial;
@@ -785,25 +1103,12 @@ export function syncFieldNumberBadges(
           line-height: 1;
           white-space: nowrap;
           cursor: pointer;
-          transition: transform 0.1s ease, filter 0.12s ease;
+          transition: transform 0.1s ease;
         }
-        .fb-focus-btn:active {
-          transform: scale(0.96);
-        }
-        .fb-focus-btn.primary {
-          background: linear-gradient(135deg, #4F46E5, #6366F1);
-          color: #FFFFFF;
-        }
-        .fb-focus-btn.fill {
-          background: #ECFDF5;
-          color: #065F46;
-          border: 1px solid #A7F3D0;
-        }
-        .fb-focus-btn.clear {
-          background: #FEF2F2;
-          color: #B91C1C;
-          padding: 5px 8px;
-        }
+        .fb-focus-btn:active { transform: scale(0.96); }
+        .fb-focus-btn.primary { background: linear-gradient(135deg, #4F46E5, #6366F1); color: #FFFFFF; }
+        .fb-focus-btn.fill { background: #ECFDF5; color: #065F46; border: 1px solid #A7F3D0; }
+        .fb-focus-btn.clear { background: #FEF2F2; color: #B91C1C; padding: 5px 8px; }
       `;
       shadow.appendChild(style);
     }
@@ -811,31 +1116,39 @@ export function syncFieldNumberBadges(
   }
 
   const badgeRoot: ParentNode = host.shadowRoot ?? host;
-  const rootRect = isIframeDoc ? null : rootEl.getBoundingClientRect();
+  const rootRect = isFullPageDoc ? null : rootEl.getBoundingClientRect();
   const validSelectors = new Set(fields.map((f) => f.selector));
 
-  // Remove stale circles
   Array.from(badgeRoot.querySelectorAll<HTMLElement>('[data-copilot-badge]')).forEach((b) => {
     const sel = b.getAttribute('data-copilot-badge') || '';
     if (!validSelectors.has(sel)) b.remove();
   });
 
   fields.forEach((field, index) => {
-    const el = root.querySelector<HTMLElement>(field.selector);
+    const rawEl = queryFieldElement(root, field.selector);
     let badge = badgeRoot.querySelector<HTMLElement>(
       `[data-copilot-badge="${CSS.escape(field.selector)}"]`
     );
 
-    if (!el) {
+    if (!rawEl) {
       badge?.remove();
       return;
     }
+
+    const el =
+      field.type === 'radio_group' ||
+      field.type === 'checkbox_group' ||
+      field.type === 'aria_radio_group'
+        ? (rawEl.closest('fieldset, [role="radiogroup"], .field-group') as HTMLElement) || rawEl
+        : field.isFileUpload && rawEl.getBoundingClientRect().width === 0
+          ? (rawEl.closest('label, .file-upload-box, .field-group') as HTMLElement) || rawEl
+          : rawEl;
 
     const rect = el.getBoundingClientRect();
     const isHidden =
       rect.width === 0 ||
       rect.height === 0 ||
-      (isIframeDoc &&
+      (isFullPageDoc &&
         (rect.bottom < -10 ||
           rect.top > view.innerHeight + 10 ||
           rect.right < -10 ||
@@ -853,15 +1166,15 @@ export function syncFieldNumberBadges(
       return;
     }
 
-    const status = statusBySelector.get(field.selector) ?? 'empty';
+    const status = statusBySelector.get(field.selector) ?? (field.isFileUpload ? 'file' : 'empty');
     const isActive = activeSelector === field.selector;
 
-    const rawTop = isIframeDoc ? rect.top - 9 : rect.top - rootRect!.top - 9;
-    const rawLeft = isIframeDoc ? rect.right - 13 : rect.right - rootRect!.left - 13;
-    const top = rawTop;
-    const left = isIframeDoc
+    const rawTop = isFullPageDoc ? rect.top - 9 : rect.top - rootRect!.top - 9;
+    const rawLeft = isFullPageDoc ? rect.right - 22 : rect.right - rootRect!.left - 22;
+    const top = Math.max(0, rawTop);
+    const left = isFullPageDoc
       ? Math.max(4, Math.min(rawLeft, view.innerWidth - 24))
-      : Math.max(2, rawLeft);
+      : Math.max(2, Math.min(rawLeft, Math.max(2, rootRect!.width - 22)));
 
     const bg = isActive
       ? '#4F46E5'
@@ -869,7 +1182,9 @@ export function syncFieldNumberBadges(
         ? '#10B981'
         : status === 'ai'
           ? '#F59E0B'
-          : '#64748B';
+          : status === 'file'
+            ? '#0EA5E9'
+            : '#64748B';
     const shadow = isActive
       ? '0 0 0 3px rgba(79, 70, 229, 0.28), 0 2px 6px rgba(15, 23, 42, 0.2)'
       : '0 2px 5px rgba(15, 23, 42, 0.18)';
@@ -882,14 +1197,13 @@ export function syncFieldNumberBadges(
     badge.style.boxShadow = shadow;
   });
 
-  // Render or clear the Floating Focused-Input Action Pill inside the Shadow DOM
   const existingPill = badgeRoot.querySelector<HTMLElement>('[data-copilot-focus-pill]');
   if (!focusedAction) {
     existingPill?.remove();
     return;
   }
 
-  const focusedEl = root.querySelector<HTMLElement>(focusedAction.selector);
+  const focusedEl = queryFieldElement(root, focusedAction.selector);
   if (!focusedEl) {
     existingPill?.remove();
     return;
@@ -899,7 +1213,7 @@ export function syncFieldNumberBadges(
   const isFocusHidden =
     fRect.width === 0 ||
     fRect.height === 0 ||
-    (isIframeDoc &&
+    (isFullPageDoc &&
       (fRect.bottom < 0 ||
         fRect.top > view.innerHeight ||
         fRect.right < 0 ||
@@ -917,7 +1231,6 @@ export function syncFieldNumberBadges(
     badgeRoot.appendChild(pill);
   }
 
-  // Rebuild pill buttons cleanly when state/field changes
   const stateKey = `${focusedAction.selector}|${focusedAction.fieldNumber}|${focusedAction.isFilled ? 1 : 0}|${focusedAction.quickFillLabel ?? ''}`;
   if (pill.getAttribute('data-pill-key') !== stateKey) {
     pill.setAttribute('data-pill-key', stateKey);
@@ -968,22 +1281,18 @@ export function syncFieldNumberBadges(
     }
   }
 
-  // Position cleanly above the focused input (or below if near the top edge)
+  // Position cleanly BELOW the focused input (right-aligned) so it NEVER covers the field's label!
   const pillWidth = pill.offsetWidth || 156;
-  const pillHeight = pill.offsetHeight || 30;
-  const rawTop = isIframeDoc
-    ? fRect.top - pillHeight - 6
-    : fRect.top - rootRect!.top - pillHeight - 6;
-  const fallbackBelowTop = isIframeDoc
-    ? fRect.bottom + 6
-    : fRect.bottom - rootRect!.top + 6;
-  const top = rawTop < 4 ? fallbackBelowTop : rawTop;
-
-  const rawLeft = isIframeDoc ? fRect.left : fRect.left - rootRect!.left;
-  const maxWidth = isIframeDoc ? view.innerWidth : rootRect!.width;
+  const belowTop = isFullPageDoc
+    ? fRect.bottom + 5
+    : fRect.bottom - rootRect!.top + 5;
+  const rawLeft = isFullPageDoc
+    ? fRect.right - pillWidth
+    : fRect.right - rootRect!.left - pillWidth;
+  const maxWidth = isFullPageDoc ? view.innerWidth : rootRect!.width;
   const left = Math.max(4, Math.min(rawLeft, Math.max(4, maxWidth - pillWidth - 4)));
 
-  pill.style.top = `${Math.round(top)}px`;
+  pill.style.top = `${Math.round(belowTop)}px`;
   pill.style.left = `${Math.round(left)}px`;
 }
 
@@ -993,9 +1302,6 @@ export function clearFieldNumberBadges(root: ParentNode): void {
   doc.querySelectorAll(`[${BADGE_LAYER_ATTR}]`).forEach((layer) => layer.remove());
 }
 
-/**
- * Generates a self-contained JS payload for Android WebView `evaluateJavascript()`.
- */
 export function buildWebViewInjectionScript(mappings: HydratedFieldMapping[]): string {
   const payload = JSON.stringify(
     mappings.map((m) => ({
@@ -1011,18 +1317,22 @@ export function buildWebViewInjectionScript(mappings: HydratedFieldMapping[]): s
     for (const item of items) {
       const el = document.querySelector(item.selector);
       if (!el) continue;
-      const proto = el.tagName === 'TEXTAREA'
-        ? window.HTMLTextAreaElement.prototype
-        : el.tagName === 'SELECT'
-          ? window.HTMLSelectElement.prototype
-          : window.HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, item.value);
-      else el.value = item.value;
+      if (el.getAttribute('contenteditable') === 'true') {
+        el.textContent = item.value;
+      } else {
+        const proto = el.tagName === 'TEXTAREA'
+          ? window.HTMLTextAreaElement.prototype
+          : el.tagName === 'SELECT'
+            ? window.HTMLSelectElement.prototype
+            : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, item.value);
+        else el.value = item.value;
+      }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       el.dispatchEvent(new Event('blur', { bubbles: true }));
-      el.style.outline = item.isAi ? '2px solid #EAB308' : '2px solid #22C55E';
+      el.style.outline = item.isAi ? '2px solid #F59E0B' : '2px solid #10B981';
       count++;
     }
     return count;

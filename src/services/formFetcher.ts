@@ -9,6 +9,8 @@ export interface FetchExternalFormOptions {
 export interface FetchExternalFormResult {
   html: string;
   finalUrl: string;
+  isPdf?: boolean;
+  isSpaWarning?: boolean;
 }
 
 const MOBILE_UA =
@@ -17,14 +19,58 @@ const MOBILE_UA =
 const cssCache = new Map<string, string>();
 
 /**
- * Fetches external form HTML for both:
- * - Native Android Capacitor APK: directly via CapacitorHttp (no proxy server, native cookies, zero CORS)
- * - Web Dev Preview: via Vite's local /api/form-proxy middleware
+ * SECURITY SANITIZER for srcDoc preview:
+ * Strips all <script> tags, inline on*= handlers, and javascript: URIs so untrusted
+ * third-party webpage code can NEVER execute inside FormBuddy's origin or read localStorage.
+ */
+export function sanitizePreviewHtml(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/<script\b[^>]*\/>/gi, '')
+    .replace(/<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src|action)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
+}
+
+function buildPdfFriendlyHtml(url: string): string {
+  const safeUrl = url.replace(/[<>"']/g, '');
+  return `<!doctype html><html><body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#1e293b;background:#faf9f6;line-height:1.5;">
+    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:20px;max-width:460px;margin:0 auto;">
+      <div style="font-size:28px;margin-bottom:8px;">📄</div>
+      <h3 style="margin:0 0 8px;color:#0f172a;">This link is a PDF document</h3>
+      <p style="margin:0 0 12px;color:#475569;font-size:14px;">
+        Web previews can't inject directly into downloadable PDF files yet. Open the PDF in Chrome or a PDF viewer, and use FormBuddy's <strong>My Info</strong> 1-tap Copy pills (or Guided Copy-Pack) to fill it fast!
+      </p>
+      <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 16px;border-radius:999px;background:#4f46e5;color:#fff;font-weight:700;font-size:13px;text-decoration:none;">
+        Open PDF in New Tab ↗
+      </a>
+    </div>
+  </body></html>`;
+}
+
+export function looksLikeModernSpaUrl(url: string): boolean {
+  return /docs\.google\.com\/forms|myworkdayjobs\.com|workday\.com|boards\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|apply\.commonapp\.org|typeform\.com|submittable\.com|tally\.so/i.test(
+    url
+  );
+}
+
+/**
+ * Fetches external form HTML for static-HTML preview (always script-sanitized so third-party JS
+ * can never access FormBuddy's localStorage vault). Complex SPAs and authenticated portals are
+ * best handled by the FormBuddy Chrome Side Panel Extension (direct real-tab injection).
  */
 export async function fetchExternalFormHtml(
   options: FetchExternalFormOptions
 ): Promise<FetchExternalFormResult> {
   const { url, method = 'GET', formBody } = options;
+
+  if (/\.pdf(?:[?#]|$)/i.test(url)) {
+    return {
+      html: buildPdfFriendlyHtml(url),
+      finalUrl: url,
+      isPdf: true,
+    };
+  }
 
   // Web Dev Preview path (uses Vite middleware)
   if (!Capacitor.isNativePlatform()) {
@@ -37,11 +83,23 @@ export async function fetchExternalFormHtml(
           : undefined,
       body: method === 'POST' ? formBody : undefined,
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/pdf')) {
+      return {
+        html: buildPdfFriendlyHtml(url),
+        finalUrl: url,
+        isPdf: true,
+      };
+    }
     const text = await res.text();
     if (!res.ok) {
       throw new Error(`Could not load page (HTTP ${res.status})`);
     }
-    return { html: text, finalUrl: url };
+    return {
+      html: sanitizePreviewHtml(text),
+      finalUrl: url,
+      isSpaWarning: looksLikeModernSpaUrl(url),
+    };
   }
 
   // Native Android APK path via CapacitorHttp (direct device fetch, zero CORS)
@@ -66,13 +124,22 @@ export async function fetchExternalFormHtml(
     throw new Error(`Could not load page (HTTP ${response.status})`);
   }
 
+  const resContentType = String(
+    response.headers?.['content-type'] || response.headers?.['Content-Type'] || ''
+  ).toLowerCase();
+  if (resContentType.includes('application/pdf')) {
+    return {
+      html: buildPdfFriendlyHtml(url),
+      finalUrl: response.url || url,
+      isPdf: true,
+    };
+  }
+
   const finalUrl = response.url || url;
   let html = typeof response.data === 'string' ? response.data : String(response.data ?? '');
+  html = sanitizePreviewHtml(html);
 
-  // Strip meta CSP tags that could block srcDoc inline styles/scripts
-  html = html.replace(/<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '');
-
-  // Inline external stylesheets natively via CapacitorHttp (with in-memory cache for multi-step speed!)
+  // Inline external stylesheets natively via CapacitorHttp (with in-memory cache)
   const stylesheetMatches = Array.from(html.matchAll(/<link\b[^>]*>/gi)).filter((m) =>
     /rel=["']?[^"']*stylesheet/i.test(m[0])
   );
@@ -124,7 +191,6 @@ export async function fetchExternalFormHtml(
     }
   }
 
-  // Inject <base> so remaining relative images/links resolve to the real host
   const escapedBase = finalUrl.replace(/"/g, '&quot;');
   const baseTag = `<base href="${escapedBase}" target="_self">`;
   if (/<head[^>]*>/i.test(html)) {
@@ -133,5 +199,5 @@ export async function fetchExternalFormHtml(
     html = `${baseTag}${html}`;
   }
 
-  return { html, finalUrl };
+  return { html, finalUrl, isSpaWarning: looksLikeModernSpaUrl(finalUrl) };
 }
