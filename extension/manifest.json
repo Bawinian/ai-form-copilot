@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "FormBuddy — Calm Scholarship & Job Form Co-Pilot",
+  "version": "1.0.0",
+  "description": "Duolingo-simple, privacy-first side panel for scholarships, Google Forms, jobs, and essays. Zero auto-submit — you stay in control.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "sidePanel",
+    "storage",
+    "contextMenus"
+  ],
+  "action": {
+    "default_title": "Open FormBuddy Side Panel",
+    "default_icon": {
+      "16": "assets/mascot-happy.jpg",
+      "48": "assets/mascot-happy.jpg",
+      "128": "assets/mascot-happy.jpg"
+    }
+  },
+  "icons": {
+    "16": "assets/mascot-happy.jpg",
+    "48": "assets/mascot-happy.jpg",
+    "128": "assets/mascot-happy.jpg"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "extension/sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/mascot-happy.jpg", "assets/mascot-celebrating.jpg"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ]
+}

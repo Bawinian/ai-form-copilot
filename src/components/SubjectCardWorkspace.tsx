@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Bookmark,
   BookUser,
@@ -42,6 +43,7 @@ import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFee
 import { formatValueForField, getFieldGuidance, resolveOptionValue } from '../services/fieldHelpers';
 import { fetchExternalFormHtml } from '../services/formFetcher';
 import { runLayer1Matcher } from '../services/layer1Matcher';
+import { getMascotBubbleCopy } from '../services/mascotCopy';
 import { hydrateFieldMappings, hydrateTokenString } from '../services/tokenizer';
 import {
   getEffectiveApiKey,
@@ -56,6 +58,7 @@ import type {
 } from '../types/copilot';
 import { DemoPortal } from './DemoPortal';
 import { FormFillaMascot, type MascotMood } from './FormFillaMascot';
+import { MarkdownMessage } from './MarkdownMessage';
 
 export interface WorkspaceFormSnapshot {
   hasAttemptedFill: boolean;
@@ -101,6 +104,7 @@ interface SubjectCardWorkspaceProps {
   onProgressChange: (filledCount: number, totalCount: number) => void;
   onSnapshotChange: (snapshot: WorkspaceFormSnapshot) => void;
   onLoginWallDetected: (domain: string) => void;
+  onExitToChat?: () => void;
   onBackToChatWithNote: (note: string) => void;
 }
 
@@ -162,6 +166,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   onProgressChange,
   onSnapshotChange,
   onLoginWallDetected,
+  onExitToChat,
   onBackToChatWithNote,
 }) => {
   const isLiveUrl = Boolean(url);
@@ -185,6 +190,13 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
   const [hasAttemptedFill, setHasAttemptedFill] = useState(false);
   const [bubbleDismissed, setBubbleDismissed] = useState(false);
+  const [mascotBottomOffset, setMascotBottomOffset] = useState(18);
+  const [isDraggingMascot, setIsDraggingMascot] = useState(false);
+  const mascotDragRef = useRef<{
+    startY: number;
+    startBottom: number;
+    moved: boolean;
+  } | null>(null);
   const [canUndoBatch, setCanUndoBatch] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -1617,28 +1629,60 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             }`}
           >
             {isImmersive && (
-              <div className="fullscreen-floating-bar">
-                {isLiveUrl && (
-                  <button
-                    type="button"
-                    className="fullscreen-exit-pill"
-                    aria-label="Toggle page zoom"
-                    onClick={() =>
-                      setPageZoom((z) => (z === 1 ? 0.75 : z === 0.75 ? 0.5 : 1))
-                    }
-                  >
-                    <span>{Math.round(pageZoom * 100)}%</span>
-                  </button>
-                )}
+              <div className="fullscreen-floating-bar duo-fs-bar">
                 <button
                   type="button"
                   className="fullscreen-exit-pill"
-                  aria-label="Exit full screen"
-                  onClick={() => onFullScreenChange(false)}
+                  aria-label="Back to chat"
+                  onClick={() => {
+                    onFullScreenChange(false);
+                    onExitToChat?.();
+                  }}
                 >
-                  <Minimize2 size={13} />
-                  <span>Exit</span>
+                  <ArrowLeft size={14} />
+                  <span>Chat</span>
                 </button>
+
+                <button
+                  type="button"
+                  className="fullscreen-exit-pill duo-fs-formfilla"
+                  aria-label="Switch to FormFilla assistant"
+                  onClick={() => switchPane('assistant')}
+                >
+                  <Sparkles size={13} />
+                  <span>
+                    FormFilla
+                    {currentField
+                      ? ` • #${activeIdx + 1}`
+                      : remainingCount > 0
+                        ? ` • ${remainingCount} left`
+                        : ''}
+                  </span>
+                </button>
+
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  {isLiveUrl && (
+                    <button
+                      type="button"
+                      className="fullscreen-exit-pill"
+                      aria-label="Toggle page zoom"
+                      onClick={() =>
+                        setPageZoom((z) => (z === 1 ? 0.75 : z === 0.75 ? 0.5 : 1))
+                      }
+                    >
+                      <span>{Math.round(pageZoom * 100)}%</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="fullscreen-exit-pill"
+                    aria-label="Exit full screen"
+                    onClick={() => onFullScreenChange(false)}
+                  >
+                    <Minimize2 size={13} />
+                    <span>Exit</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1787,101 +1831,170 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* Pre-fill Playful FAB */}
-            {!hasAttemptedFill && (
-              <button
-                type="button"
-                className="formbuddy-fab"
-                disabled={isLoadingPage || isAiScanning}
-                onClick={() => void triggerFillFormNow()}
-              >
-                <Zap size={15} />
-                <span>{isAiScanning ? 'Filling…' : 'Fill my form right now'}</span>
-              </button>
-            )}
+            {/* Unified Lively Pip the Owl + Plush Speech Bubble (Pre-fill & Post-fill) */}
+            {(() => {
+              const bubbleState = getMascotBubbleCopy({
+                hasAttemptedFill,
+                isLoadingPage,
+                isAiScanning,
+                filledCount,
+                totalFields,
+                remainingCount,
+                focusedEmptyLabel: currentField && !currentMapping ? currentField.label : undefined,
+                focusedBoxNumber: currentField && !currentMapping ? activeIdx + 1 : undefined,
+              });
+              const fillPct =
+                totalFields > 0 ? Math.min(100, Math.round((filledCount / totalFields) * 100)) : 0;
 
-            {/* Post-fill Peeking FormFilla Mascot on the Right Edge */}
-            {hasAttemptedFill && (
-              <div className="mascot-peek-wrap">
-                {!bubbleDismissed && (
-                  <div
-                    className="mascot-speech-bubble"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setActivePane('assistant')}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') setActivePane('assistant');
-                    }}
-                  >
-                    <div className="mascot-speech-head">
-                      <span>
-                        {isAiScanning
-                          ? 'Checking the rest of your form…'
-                          : remainingCount > 0
-                            ? currentField && !currentMapping
-                              ? `Fill Box #${activeIdx + 1} (${currentField.label})?`
-                              : `I filled ${filledCount}! Fill in the rest of the form?`
-                            : `All ${totalFields} boxes filled! Double-check & submit.`}
-                      </span>
-                      <button
-                        type="button"
-                        className="mascot-speech-x"
-                        aria-label="Hide FormFilla message"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setBubbleDismissed(true);
-                        }}
-                      >
-                        <X size={15} />
-                      </button>
-                    </div>
-                    <div className="mascot-speech-actions">
-                      <button
-                        type="button"
-                        className="mascot-speech-cta"
-                        data-haptic="custom"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          switchPane('assistant');
-                        }}
-                      >
-                        <span>
-                          {remainingCount > 0 ? 'Fill the rest' : 'Inspect boxes'}
-                        </span>
-                        <ArrowRight size={14} />
-                      </button>
-                      {canUndoBatch && (
+              const handlePrimaryBubbleAction = () => {
+                if (!hasAttemptedFill) {
+                  void triggerFillFormNow();
+                } else {
+                  switchPane('assistant');
+                }
+              };
+
+              const handleOwlPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+                mascotDragRef.current = {
+                  startY: e.clientY,
+                  startBottom: mascotBottomOffset,
+                  moved: false,
+                };
+                e.currentTarget.setPointerCapture(e.pointerId);
+              };
+
+              const handleOwlPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+                const drag = mascotDragRef.current;
+                if (!drag) return;
+                const dy = drag.startY - e.clientY;
+                if (!drag.moved && Math.abs(dy) > 6) {
+                  drag.moved = true;
+                  setIsDraggingMascot(true);
+                }
+                if (drag.moved) {
+                  const maxBottom = Math.max(120, Math.round(window.innerHeight * 0.62));
+                  const nextBottom = Math.min(maxBottom, Math.max(16, drag.startBottom + dy));
+                  setMascotBottomOffset(nextBottom);
+                }
+              };
+
+              const handleOwlPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+                const drag = mascotDragRef.current;
+                mascotDragRef.current = null;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                if (drag?.moved) {
+                  setIsDraggingMascot(false);
+                  return;
+                }
+                if (bubbleDismissed) {
+                  setBubbleDismissed(false);
+                } else {
+                  handlePrimaryBubbleAction();
+                }
+              };
+
+              return (
+                <div
+                  className={`mascot-peek-wrap duo-mascot-dock ${isDraggingMascot ? 'is-dragging' : ''}`}
+                  style={{ bottom: `${mascotBottomOffset}px` }}
+                >
+                  {!bubbleDismissed && (
+                    <div
+                      key={bubbleState.stageKey}
+                      className="mascot-speech-bubble duo-plush-bubble"
+                      role="button"
+                      tabIndex={0}
+                      onClick={handlePrimaryBubbleAction}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') handlePrimaryBubbleAction();
+                      }}
+                    >
+                      <div className="duo-bubble-top">
+                        <div className="duo-bubble-copy">
+                          <strong className="duo-bubble-headline">{bubbleState.headline}</strong>
+                          {bubbleState.subtext && (
+                            <span className="duo-bubble-subtext">{bubbleState.subtext}</span>
+                          )}
+                        </div>
                         <button
                           type="button"
-                          className="mascot-undo-btn"
+                          className="mascot-speech-x"
+                          aria-label="Hide FormBuddy message"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleUndoLastBatch();
+                            setBubbleDismissed(true);
                           }}
                         >
-                          <RotateCcw size={12} />
-                          <span>Undo</span>
+                          <X size={14} />
                         </button>
-                      )}
-                    </div>
-                  </div>
-                )}
+                      </div>
 
-                <button
-                  type="button"
-                  className="mascot-head-tab"
-                  data-haptic="custom"
-                  aria-label="Open FormFilla Assistant"
-                  title="Tap to open FormFilla"
-                  onClick={() => switchPane('assistant')}
-                >
-                  <span className={`mascot-count-badge ${remainingCount === 0 ? 'done' : ''}`}>
-                    {remainingCount > 0 ? remainingCount : '✓'}
-                  </span>
-                  <FormFillaMascot size={50} mood={mascotMood} />
-                </button>
-              </div>
-            )}
+                      {hasAttemptedFill && totalFields > 0 && (
+                        <div className="duo-progress-track" style={{ height: 6 }}>
+                          <div className="duo-progress-fill" style={{ width: `${fillPct}%` }} />
+                        </div>
+                      )}
+
+                      <div className="mascot-speech-actions">
+                        <button
+                          type="button"
+                          className="mascot-speech-cta duo-bubble-cta"
+                          data-haptic="custom"
+                          disabled={isLoadingPage || isAiScanning}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handlePrimaryBubbleAction();
+                          }}
+                        >
+                          {!hasAttemptedFill && <Zap size={14} />}
+                          <span>{bubbleState.ctaLabel}</span>
+                          {!isLoadingPage && !isAiScanning && <ArrowRight size={14} />}
+                        </button>
+
+                        {hasAttemptedFill && canUndoBatch && (
+                          <button
+                            type="button"
+                            className="mascot-undo-btn duo-quiet-undo"
+                            title="Undo last auto-fill"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleUndoLastBatch();
+                            }}
+                          >
+                            <RotateCcw size={12} />
+                            <span>Undo</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className="mascot-head-tab duo-owl-peep-btn"
+                    data-haptic="custom"
+                    aria-label={hasAttemptedFill ? 'Open FormFilla Assistant (drag to move)' : 'Fill my form (drag to move)'}
+                    title="Tap to open • Drag up or down to move"
+                    onPointerDown={handleOwlPointerDown}
+                    onPointerMove={handleOwlPointerMove}
+                    onPointerUp={handleOwlPointerUp}
+                    onPointerCancel={() => {
+                      mascotDragRef.current = null;
+                      setIsDraggingMascot(false);
+                    }}
+                  >
+                    {hasAttemptedFill && (
+                      <span className={`mascot-count-badge duo-peep-badge ${remainingCount === 0 ? 'done' : ''}`}>
+                        {remainingCount > 0 ? remainingCount : '✓'}
+                      </span>
+                    )}
+                    <FormFillaMascot size={94} mood={bubbleState.mood} variant="peep" />
+                  </button>
+                </div>
+              );
+            })()}
           </div>
 
           {/* ==================== PANE 2: ULTRA-SIMPLE FORMFILLA ASSISTANT ==================== */}
@@ -2052,7 +2165,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                         <span>FormFilla</span>
                                       </div>
                                     )}
-                                    <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
+                                    {msg.role === 'assistant' ? (
+                                      <MarkdownMessage content={msg.text} />
+                                    ) : (
+                                      <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
+                                    )}
 
                                     {msg.filledValue && (
                                       <div className="field-chat-filled-row">

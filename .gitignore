@@ -1,5 +1,6 @@
 node_modules
 dist
+dist-extension
 android/app/build
 android/.gradle
 .env

@@ -1,6 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Lock, MessageCirclePlus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  Lock,
+  MessageCirclePlus,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFeel';
+import {
+  decryptVaultFromPayload,
+  downloadEncryptedVaultFile,
+  encryptVaultToPayload,
+} from '../services/vaultTransfer';
 import type { VaultEntry } from '../types/copilot';
 
 interface MyInfoViewProps {
@@ -30,9 +48,41 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [undoEntry, setUndoEntry] = useState<VaultEntry | null>(null);
+  const [showSync, setShowSync] = useState(false);
+  const [syncPin, setSyncPin] = useState('');
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
 
   const confirmTimerRef = useRef<number | null>(null);
   const undoTimerRef = useRef<number | null>(null);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExportSync = async () => {
+    try {
+      const payload = await encryptVaultToPayload(entries, syncPin);
+      downloadEncryptedVaultFile(payload);
+      hapticSuccess();
+      setSyncStatus('Encrypted .formbuddy file downloaded! Import it in your Chrome extension with the same PIN.');
+    } catch (err) {
+      setSyncStatus(err instanceof Error ? err.message : 'Could not export sync file.');
+    }
+  };
+
+  const handleImportSyncFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const imported = await decryptVaultFromPayload(raw, syncPin);
+      for (const item of imported) {
+        onUpsert(item);
+      }
+      hapticSuccess();
+      setSyncStatus(`Imported ${imported.length} saved items cleanly!`);
+    } catch (err) {
+      setSyncStatus(err instanceof Error ? err.message : 'Import failed.');
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -285,6 +335,69 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
         <MessageCirclePlus size={18} />
         <span>Add info by chatting</span>
       </button>
+
+      {/* Progressive Disclosure: Zero-Cloud Encrypted Sync with Chrome Extension / Phone */}
+      <button
+        type="button"
+        className="duo-disclosure-btn"
+        onClick={() => setShowSync((v) => !v)}
+      >
+        <span>Sync with Chrome Extension / Phone</span>
+        {showSync ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </button>
+
+      {showSync && (
+        <section className="info-section-card">
+          <h3>Encrypted Transfer (.formbuddy)</h3>
+          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--muted)', lineHeight: 1.45 }}>
+            Move your saved info between your phone and browser extension with zero cloud accounts.
+          </p>
+          <div className="field-group">
+            <label htmlFor="sync-pin">4+ digit PIN (used to lock/unlock file)</label>
+            <input
+              id="sync-pin"
+              type="password"
+              placeholder="e.g. 2468"
+              value={syncPin}
+              onChange={(e) => setSyncPin(e.target.value)}
+            />
+          </div>
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".formbuddy,.json"
+            style={{ display: 'none' }}
+            onChange={(e) => void handleImportSyncFile(e)}
+          />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="duo-primary-btn"
+              style={{ flex: 1, padding: '10px 12px', fontSize: '0.84rem' }}
+              disabled={syncPin.trim().length < 4}
+              onClick={() => void handleExportSync()}
+            >
+              <Download size={15} />
+              <span>Export File</span>
+            </button>
+            <button
+              type="button"
+              className="duo-disclosure-btn"
+              style={{ flex: 1, justifyContent: 'center', gap: 6, padding: '10px 12px' }}
+              disabled={syncPin.trim().length < 4}
+              onClick={() => importFileRef.current?.click()}
+            >
+              <Upload size={15} />
+              <span>Import File</span>
+            </button>
+          </div>
+          {syncStatus && (
+            <p style={{ margin: 0, fontSize: '0.78rem', fontWeight: 600, color: '#4f46e5' }}>
+              {syncStatus}
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Material 3 Undo Snackbar */}
       {undoEntry && (

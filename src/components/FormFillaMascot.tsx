@@ -1,118 +1,245 @@
 import React from 'react';
 
-export type MascotMood = 'idle' | 'excited' | 'thinking' | 'celebrate';
+export type MascotMood = 'idle' | 'excited' | 'thinking' | 'reassuring' | 'celebrate';
+export type MascotVariant = 'full' | 'peep';
 
 interface FormFillaMascotProps {
   size?: number;
   mood?: MascotMood;
+  variant?: MascotVariant;
+  animate?: boolean;
   className?: string;
 }
 
+const MOOD_ANIM_CLASS: Record<MascotMood, string> = {
+  idle: 'mascot-anim-idle',
+  excited: 'mascot-anim-idle',
+  thinking: 'mascot-anim-thinking',
+  reassuring: 'mascot-anim-reassuring',
+  celebrate: 'mascot-anim-celebrate',
+};
+
 /**
- * Playful, expressive inline SVG mascot ("FormFilla") — zero external assets,
- * crisp at any size, works offline and inside Android WebViews.
+ * Pip the FormBuddy Owl — frameless, transparent layered SVG mascot
+ * with 60fps GPU-only blinking & moving eyes and true edge-peeping posture.
  */
 export const FormFillaMascot: React.FC<FormFillaMascotProps> = ({
-  size = 46,
+  size = 56,
   mood = 'idle',
+  variant = 'full',
+  animate = true,
   className,
 }) => {
-  const renderEyes = () => {
-    if (mood === 'celebrate') {
-      return (
-        <>
-          <path
-            d="M15.5 24.5 Q19 20.5 22.5 24.5"
-            stroke="#1E1B4B"
-            strokeWidth="2.6"
-            strokeLinecap="round"
-            fill="none"
-          />
-          <path
-            d="M27.5 24.5 Q31 20.5 34.5 24.5"
-            stroke="#1E1B4B"
-            strokeWidth="2.6"
-            strokeLinecap="round"
-            fill="none"
-          />
-        </>
-      );
-    }
+  const animClass = animate
+    ? variant === 'peep'
+      ? mood === 'celebrate'
+        ? 'mascot-anim-celebrate'
+        : 'mascot-anim-peep'
+      : MOOD_ANIM_CLASS[mood]
+    : '';
 
-    if (mood === 'thinking') {
-      return (
-        <>
-          <circle cx="19" cy="23.5" r="3" fill="#1E1B4B" />
-          <circle cx="31" cy="22.5" r="3" fill="#1E1B4B" />
-          <circle cx="20.2" cy="22.2" r="1.1" fill="#FFFFFF" />
-          <circle cx="32.2" cy="21.2" r="1.1" fill="#FFFFFF" />
-        </>
-      );
-    }
+  const pupilAnimClass =
+    !animate || mood === 'celebrate'
+      ? ''
+      : mood === 'thinking'
+        ? 'owl-pupils-think'
+        : variant === 'peep'
+          ? 'owl-pupils-peep'
+          : 'owl-pupils-look';
 
-    return (
-      <>
-        <circle cx="19" cy="24" r="3.2" fill="#1E1B4B" />
-        <circle cx="31" cy="24" r="3.2" fill="#1E1B4B" />
-        <circle cx="20.1" cy="22.8" r="1.15" fill="#FFFFFF" />
-        <circle cx="32.1" cy="22.8" r="1.15" fill="#FFFFFF" />
-      </>
-    );
-  };
-
-  const renderMouth = () => {
-    if (mood === 'excited' || mood === 'celebrate') {
-      return (
-        <path
-          d="M19 31.5 Q25 38 31 31.5"
-          stroke="#1E1B4B"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          fill="none"
-        />
-      );
-    }
-    if (mood === 'thinking') {
-      return <circle cx="26.5" cy="33.5" r="2.1" fill="#1E1B4B" />;
-    }
-    return (
-      <path
-        d="M20 32.5 Q25 36.2 30 32.5"
-        stroke="#1E1B4B"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        fill="none"
-      />
-    );
-  };
+  const classes = ['duo-owl-svg', animClass, className].filter(Boolean).join(' ');
 
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 50 50"
+      viewBox="0 0 120 120"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={className}
+      className={classes}
       aria-hidden="true"
     >
-      {/* Spark antenna */}
-      <path d="M25 2 L27.6 8.2 L22.4 8.2 Z" fill="#F59E0B" />
-      {mood === 'celebrate' && (
-        <>
-          <circle cx="10" cy="8" r="2" fill="#10B981" />
-          <circle cx="40" cy="8" r="2" fill="#F59E0B" />
-        </>
+      {/* Celebratory / Excited Sparkles */}
+      {(mood === 'celebrate' || mood === 'excited' || mood === 'idle') && (
+        <g className={animate ? 'owl-sparkles' : undefined}>
+          <path
+            d="M17 28 L19.2 33.5 L24.5 35.5 L19.2 37.5 L17 43 L14.8 37.5 L9.5 35.5 L14.8 33.5 Z"
+            fill="#F59E0B"
+          />
+          <circle cx="24" cy="21" r="2.6" fill="#FBBF24" />
+          {mood === 'celebrate' && (
+            <>
+              <path
+                d="M102 18 L104 23 L109 25 L104 27 L102 32 L100 27 L95 25 L100 23 Z"
+                fill="#10B981"
+              />
+              <circle cx="94" cy="14" r="2.5" fill="#F59E0B" />
+              <circle cx="14" cy="52" r="2.2" fill="#34D399" />
+            </>
+          )}
+        </g>
       )}
-      {/* Indigo outer shell */}
-      <rect x="6" y="8" width="38" height="37" rx="16" fill="#4F46E5" />
-      {/* Warm calm face screen */}
-      <rect x="10.5" y="12.5" width="29" height="28" rx="11.5" fill="#EEF2FF" />
-      {/* Rosy cheeks */}
-      <ellipse cx="14.5" cy="29" rx="2.6" ry="1.5" fill="#F472B6" opacity="0.55" />
-      <ellipse cx="35.5" cy="29" rx="2.6" ry="1.5" fill="#F472B6" opacity="0.55" />
-      {renderEyes()}
-      {renderMouth()}
+
+      {/* Thinking floating dots */}
+      {mood === 'thinking' && (
+        <g className={animate ? 'owl-sparkles' : undefined}>
+          <circle cx="20" cy="25" r="3" fill="#F59E0B" />
+          <circle cx="13" cy="36" r="2" fill="#FBBF24" />
+        </g>
+      )}
+
+      {/* Cute golden feet (shown in full variant) */}
+      {variant === 'full' && (
+        <g>
+          <path
+            d="M42 104 C38 109, 41 114, 46 112 C48 114, 53 113, 53 108 L52 102 Z"
+            fill="#F59E0B"
+            stroke="#B45309"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M78 104 C82 109, 79 114, 74 112 C72 114, 67 113, 67 108 L68 102 Z"
+            fill="#F59E0B"
+            stroke="#B45309"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+        </g>
+      )}
+
+      {/* Left Wing (waving / peeking / raised when celebrating) */}
+      {mood === 'celebrate' ? (
+        <path
+          d="M32 62 C16 54, 10 38, 17 31 C24 25, 34 38, 37 50 Z"
+          fill="#4F46E5"
+          stroke="#312E81"
+          strokeWidth="2.6"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <path
+          d="M32 62 C18 58, 14 48, 20 43 C26 39, 34 48, 36 56 Z"
+          fill="#4F46E5"
+          stroke="#312E81"
+          strokeWidth="2.6"
+          strokeLinejoin="round"
+          className={animate ? 'owl-wing-wave' : undefined}
+        />
+      )}
+
+      {/* Right Wing */}
+      {mood === 'celebrate' ? (
+        <path
+          d="M88 62 C104 54, 110 38, 103 31 C96 25, 86 38, 83 50 Z"
+          fill="#4F46E5"
+          stroke="#312E81"
+          strokeWidth="2.6"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <path
+          d="M89 64 C99 68, 103 82, 96 89 C91 93, 84 85, 85 74 Z"
+          fill="#4F46E5"
+          stroke="#312E81"
+          strokeWidth="2.6"
+          strokeLinejoin="round"
+        />
+      )}
+
+      {/* Main Chubby Owl Body + Ear Tufts */}
+      <path
+        d="M36 27 C34 17, 42 18, 49 25 C55 22, 65 22, 71 25 C78 18, 86 17, 84 27 C93 36, 97 53, 95 72 C93 93, 79 106, 60 106 C41 106, 27 93, 25 72 C23 53, 27 36, 36 27 Z"
+        fill="#544CEB"
+        stroke="#312E81"
+        strokeWidth="2.8"
+        strokeLinejoin="round"
+      />
+
+      {/* Soft top head sheen */}
+      <ellipse cx="60" cy="30" rx="14" ry="4" fill="#818CF8" opacity="0.45" />
+
+      {/* Warm Cream Belly */}
+      <ellipse cx="60" cy="84" rx="22" ry="19" fill="#FAF9F6" />
+      {/* Subtle belly feather tufts */}
+      <path
+        d="M50 78 Q53 81 56 78 M64 78 Q67 81 70 78 M57 86 Q60 89 63 86"
+        stroke="#E2DDD3"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        fill="none"
+      />
+
+      {/* Lavender Facial Disc */}
+      <path
+        d="M33 50 C33 36, 46 32, 60 41 C74 32, 87 36, 87 50 C87 63, 76 70, 60 68 C44 70, 33 63, 33 50 Z"
+        fill="#C7D2FE"
+      />
+
+      {/* Rosy Cheeks */}
+      <ellipse cx="38.5" cy="59.5" rx="4.5" ry="2.6" fill="#F472B6" opacity="0.6" />
+      <ellipse cx="81.5" cy="59.5" rx="4.5" ry="2.6" fill="#F472B6" opacity="0.6" />
+
+      {/* EXPRESSIVE CALM EYES WITH SOFT BLINK & GENTLE HORIZONTAL GAZE */}
+      {mood === 'celebrate' ? (
+        <g stroke="#1E1B4B" strokeWidth="3.4" strokeLinecap="round" fill="none">
+          <path d="M40 52 Q47 43 54 52" />
+          <path d="M66 52 Q73 43 80 52" />
+        </g>
+      ) : (
+        <g className={animate ? 'owl-blink' : undefined}>
+          {/* Left Sclera */}
+          <circle cx="47" cy="50" r="9.6" fill="#FFFFFF" stroke="#312E81" strokeWidth="2.2" />
+          {/* Right Sclera */}
+          <circle cx="73" cy="50" r="9.6" fill="#FFFFFF" stroke="#312E81" strokeWidth="2.2" />
+
+          {/* Big Warm Cute Pupils + Soft Catchlights */}
+          <g className={pupilAnimClass}>
+            <circle cx="47" cy="50.6" r="6.8" fill="#1E1B4B" />
+            <circle cx="73" cy="50.6" r="6.8" fill="#1E1B4B" />
+            <circle cx="49.2" cy="48.2" r="2.4" fill="#FFFFFF" />
+            <circle cx="75.2" cy="48.2" r="2.4" fill="#FFFFFF" />
+            <circle cx="44.8" cy="53" r="1.15" fill="#FFFFFF" opacity="0.8" />
+            <circle cx="70.8" cy="53" r="1.15" fill="#FFFFFF" opacity="0.8" />
+          </g>
+
+          {/* Subtle relaxed upper eyelids so she looks warm & friendly, never wide-eyed */}
+          <path
+            d="M37.6 46.5 Q47 42.5 56.4 46.5"
+            stroke="#312E81"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            fill="none"
+          />
+          <path
+            d="M63.6 46.5 Q73 42.5 82.4 46.5"
+            stroke="#312E81"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            fill="none"
+          />
+        </g>
+      )}
+
+      {/* Golden-Amber Beak */}
+      <path
+        d="M55 57.5 Q60 54.5 65 57.5 Q64 65 60 66.5 Q56 65 55 57.5 Z"
+        fill="#F59E0B"
+        stroke="#B45309"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <path d="M56.5 59.5 Q60 62 63.5 59.5" stroke="#B45309" strokeWidth="1.5" strokeLinecap="round" fill="none" />
+
+      {/* Tiny Emerald Heart Badge in Reassuring Mood */}
+      {mood === 'reassuring' && (
+        <path
+          d="M60 95 C60 95 51 89.5 51 84.5 C51 81.8 53.2 80 55.5 80 C57.4 80 59 81.1 60 82.6 C61 81.1 62.6 80 64.5 80 C66.8 80 69 81.8 69 84.5 C69 89.5 60 95 60 95 Z"
+          fill="#10B981"
+          stroke="#047857"
+          strokeWidth="1.6"
+        />
+      )}
     </svg>
   );
 };

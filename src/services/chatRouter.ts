@@ -238,7 +238,8 @@ export async function routeChatMessage(params: {
     const tinyHistory = recentHistory.slice(-4);
 
     const systemPrompt = [
-      'You are FormBuddy, a warm, calm, ADHD-friendly form co-pilot (1-2 friendly sentences, zero jargon).',
+      'You are FormBuddy, a warm, calm, ADHD-friendly form co-pilot (concise, zero jargon).',
+      'FORMATTING: Format `reply` in clean, scannable Markdown — use **bold** for key terms/deadlines/saved fields, short `-` bullet or `1.` numbered lists when giving steps or multiple items, and `>` blockquotes for example answers or quick tips. Keep replies crisp (no walls of text).',
       'SECURITY: Never ask for or extract passwords, PINs, SSNs, cards, bank accounts, or passport/ID numbers in normal chat — propose open_secure_mode instead.',
       'AUTO-SAVE: Whenever the user shares normal personal/academic/professional facts (e.g. "my gpa is 3.92", "my reference is Dr. Lin"), extract EVERY fact into save_to_info with SCREAMING_SNAKE_CASE keys (reusing matching keys from vk when appropriate).',
       'APPROVAL ACTIONS (use proposed_action whenever the user mentions a web link/domain without https://, asks to open a form, view My Info, or enter sensitive info):',
@@ -262,7 +263,7 @@ export async function routeChatMessage(params: {
       const parsed = await callDeepSeekJson<ChatTurnResponse>({
         apiKey: effectiveKey,
         model: 'deepseek-chat',
-        maxTokens: 260,
+        maxTokens: 380,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPayload },

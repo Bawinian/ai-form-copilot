@@ -703,6 +703,7 @@ export const App: React.FC = () => {
                 text: `Heads up! ${dom} looks like it requires a login first. Sign in inside the card, then tap the FormBuddy button when the form appears.`,
               });
             }}
+            onExitToChat={handleExitSubjectCard}
             onBackToChatWithNote={(note) => {
               setIsFormFullScreen(false);
               pushMessageToThread(activeThread.id, { role: 'assistant', text: note });

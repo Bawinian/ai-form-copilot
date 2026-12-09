@@ -17,6 +17,8 @@ import {
 import { hapticSnap, hapticWarning } from '../services/androidFeel';
 import type { ProposedAction, SavedInfoItem } from '../services/chatRouter';
 import { detectSensitivePii } from '../services/piiGuard';
+import { FormFillaMascot } from './FormFillaMascot';
+import { MarkdownMessage } from './MarkdownMessage';
 
 export interface ChatMessage {
   id: string;
@@ -192,63 +194,79 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
             if (e.key === 'Enter' || e.key === ' ') onOpenSubjectCard(false);
           }}
         >
-          <div className="mini-thumb" aria-hidden="true">
-            <div className="mini-thumb-bar green" />
-            <div className="mini-thumb-bar green" />
-            <div className="mini-thumb-bar amber" />
-          </div>
+          <FormFillaMascot
+            size={42}
+            mood={
+              activeCard.totalCount > 0 && activeCard.filledCount >= activeCard.totalCount
+                ? 'celebrate'
+                : 'idle'
+            }
+          />
           <div className="docked-mini-info">
             <div className="docked-mini-title">{activeCard.title}</div>
             <div className="docked-mini-sub">
               {activeCard.totalCount > 0
-                ? `${activeCard.filledCount}/${activeCard.totalCount} filled • Tap to open`
-                : 'Link ready • Tap to open'}
+                ? `${activeCard.filledCount} of ${activeCard.totalCount} done • Tap to continue`
+                : 'Ready to fill • Tap to open'}
             </div>
+            {activeCard.totalCount > 0 && (
+              <div className="duo-progress-track" style={{ marginTop: 6 }}>
+                <div
+                  className="duo-progress-fill"
+                  style={{
+                    width: `${Math.min(100, Math.round((activeCard.filledCount / activeCard.totalCount) * 100))}%`,
+                  }}
+                />
+              </div>
+            )}
           </div>
-          <ArrowRight size={16} color="#4f46e5" />
+          <ArrowRight size={18} color="#4f46e5" />
         </div>
       )}
 
       <div className="chat-scroll">
         {messages.length === 0 ? (
           <div className="empty-hero">
-            <div className="sparkle-orb">
-              <Sparkles size={26} />
+            <div className="duo-hero-mascot">
+              <FormFillaMascot size={108} mood="idle" />
             </div>
-            <h1>What are we applying for today?</h1>
+            <h1>What are we applying for?</h1>
             <p>
-              Paste a link, drop a screenshot of a flyer, or tell me something new to remember about you.
+              Paste any scholarship or job link below — we&apos;ll fill it together, one calm step at a time.
             </p>
 
-            <div className="starter-pills">
+            <div className="duo-hero-actions">
               <button
                 type="button"
-                className="starter-pill"
+                className="duo-primary-btn"
                 onClick={() =>
                   onSendMessage('https://innovators.org/fellowship — Can you help me apply to this?')
                 }
               >
-                <Link2 size={16} color="#4f46e5" />
-                <span>Paste a scholarship or job link</span>
+                <Link2 size={18} />
+                <span>Try Demo Scholarship</span>
+                <ArrowRight size={18} />
               </button>
 
-              <button
-                type="button"
-                className="starter-pill"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Camera size={16} color="#4f46e5" />
-                <span>Scan a flyer or screenshot</span>
-              </button>
-
-              <button
-                type="button"
-                className="starter-pill"
-                onClick={() => onSendMessage('My academic reference is Dr. Maya Lin')}
-              >
-                <UserRound size={16} color="#4f46e5" />
-                <span>Tell me about yourself</span>
-              </button>
+              <div className="duo-quiet-links">
+                <button
+                  type="button"
+                  className="duo-quiet-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Camera size={14} />
+                  <span>Scan a flyer</span>
+                </button>
+                <span className="duo-quiet-dot" aria-hidden="true">•</span>
+                <button
+                  type="button"
+                  className="duo-quiet-btn"
+                  onClick={() => onSendMessage('My academic reference is Dr. Maya Lin')}
+                >
+                  <UserRound size={14} />
+                  <span>Tell me about you</span>
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -271,7 +289,11 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                   </div>
                 )}
 
-                <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
+                {msg.role === 'assistant' ? (
+                  <MarkdownMessage content={msg.text} />
+                ) : (
+                  <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
+                )}
 
                 {msg.savedItems && msg.savedItems.length > 0 && (
                   <div className="saved-pills-wrap">
