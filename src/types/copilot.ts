@@ -25,7 +25,7 @@ export interface ScrapedField {
   id: string;
   name: string;
   type: string;
-  tagName: 'input' | 'textarea' | 'select';
+  tagName: 'input' | 'textarea' | 'select' | 'button';
   label: string;
   placeholder: string;
   autocomplete?: string;
@@ -42,7 +42,7 @@ export interface ScrapedField {
 export interface VaultEntry {
   key: string; // e.g., FIRST_NAME -> {{FIRST_NAME}}
   label: string;
-  category: 'personal' | 'academic' | 'professional' | 'custom';
+  category: 'personal' | 'academic' | 'professional' | 'custom' | 'secure';
   value: string;
   updatedAt?: number;
 }

@@ -56,13 +56,96 @@ const US_STATE_TO_CODE: Record<string, string> = {
   'district of columbia': 'DC',
 };
 
+export function isTemporalFieldType(type?: string): boolean {
+  const t = (type || '').toLowerCase();
+  return t === 'date' || t === 'time' || t === 'datetime-local' || t === 'month';
+}
+
+export function isStrictTemporalValid(value: string, type?: string): boolean {
+  const v = value.trim();
+  const t = (type || '').toLowerCase();
+  if (t === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(v);
+  if (t === 'time') return /^\d{2}:\d{2}(:\d{2})?$/.test(v);
+  if (t === 'datetime-local') return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(v);
+  if (t === 'month') return /^\d{4}-\d{2}$/.test(v);
+  return true;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function toIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function normalizeTemporalValue(raw: string, type: string): string {
+  const t = type.toLowerCase();
+  const v = raw.trim();
+  if (!v || isStrictTemporalValid(v, t)) return v;
+
+  if (t === 'time') {
+    // Require either an explicit colon (e.g. "19:15") or am/pm (e.g. "7pm", "7:15 pm")
+    // so typing the first digit "7" doesn't prematurely snap to "07:00".
+    const hasColon = v.includes(':');
+    const hasMeridiem = /\b(am|pm)\b/i.test(v) || /\d\s*(am|pm)$/i.test(v);
+    if (!hasColon && !hasMeridiem) return v;
+
+    const m = v.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i);
+    if (m) {
+      let hh = parseInt(m[1], 10);
+      const mm = m[2] ? parseInt(m[2], 10) : 0;
+      const meridiem = m[3]?.toLowerCase();
+      if (meridiem === 'pm' && hh < 12) hh += 12;
+      if (meridiem === 'am' && hh === 12) hh = 0;
+      if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        return `${pad2(hh)}:${pad2(mm)}`;
+      }
+    }
+    return v;
+  }
+
+  if (t === 'date') {
+    const lower = v.toLowerCase();
+    const now = new Date();
+    if (lower === 'today') return toIsoDate(now);
+    if (lower === 'tomorrow') {
+      now.setDate(now.getDate() + 1);
+      return toIsoDate(now);
+    }
+    if (lower === 'yesterday') {
+      now.setDate(now.getDate() - 1);
+      return toIsoDate(now);
+    }
+    const parsed = new Date(v);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getFullYear() >= 1900) {
+      return toIsoDate(parsed);
+    }
+    return v;
+  }
+
+  if (t === 'month') {
+    const parsed = new Date(`${v} 1`);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getFullYear() >= 1900) {
+      return `${parsed.getFullYear()}-${pad2(parsed.getMonth() + 1)}`;
+    }
+    return v;
+  }
+
+  return v;
+}
+
 /**
- * Local, zero-PII format adapter: adapts saved "normal" values (like "United States" or "Texas")
- * to strict field constraints (like a 2-letter country or state code box) right on-device.
+ * Local, zero-PII format adapter: adapts saved "normal" values (like "United States", "Texas",
+ * or natural dates/times like "3:30 pm") to strict HTML5 field constraints right on-device.
  */
 export function formatValueForField(value: string, field?: ScrapedField): string {
   const trimmed = value.trim();
   if (!trimmed || !field) return trimmed;
+
+  if (isTemporalFieldType(field.type)) {
+    return normalizeTemporalValue(trimmed, field.type);
+  }
 
   const meta = `${field.label} ${field.name} ${field.placeholder} ${field.autocomplete || ''}`.toLowerCase();
   const wantsTwoChar =
@@ -139,6 +222,12 @@ export interface FieldGuidance {
  * Produces a calm, plain-English explanation and concrete input example for any form field.
  */
 export function getFieldGuidance(field: ScrapedField): FieldGuidance {
+  if (field.type === 'submit') {
+    return {
+      explanation: 'Final step — double-check your entries on the form, then tap Submit yourself.',
+      example: '',
+    };
+  }
   const meta = `${field.label} ${field.name} ${field.autocomplete || ''}`.toLowerCase();
 
   if (/\bcountry\b/.test(meta)) {

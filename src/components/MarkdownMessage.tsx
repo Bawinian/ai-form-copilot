@@ -1,7 +1,27 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 interface MarkdownMessageProps {
   content: string;
+  /** Pass a message ID to enable one-time ChatGPT-style visual word streaming for newly arrived replies */
+  streamKey?: string;
+  /** Optional callback fired periodically as streamed text grows (e.g. to keep chat scrolled down) */
+  onStreamTick?: () => void;
+  /** Fired once streaming finishes (or immediately if message does not need streaming) */
+  onStreamComplete?: () => void;
+}
+
+const streamedIds = new Set<string>();
+
+export function hasStreamedMessage(id?: string): boolean {
+  return Boolean(id && streamedIds.has(id));
+}
+
+export function isFreshMessageId(id?: string): boolean {
+  if (!id) return false;
+  const match = id.match(/^(\d{13})/);
+  if (!match) return false;
+  const ts = Number(match[1]);
+  return Number.isFinite(ts) && Math.abs(Date.now() - ts) < 4000;
 }
 
 const INLINE_TOKEN_RE =
@@ -63,8 +83,75 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
  * Supports headings, paragraphs, bullet & numbered lists, blockquotes, fenced code blocks,
  * bold, italic, inline code, and safe http(s) links.
  */
-export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => {
-  const lines = content.replace(/\r\n/g, '\n').split('\n');
+export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({
+  content,
+  streamKey,
+  onStreamTick,
+  onStreamComplete,
+}) => {
+  const tokens = useMemo(() => content.match(/\S+\s*/g) ?? [content], [content]);
+  const onStreamTickRef = useRef(onStreamTick);
+  onStreamTickRef.current = onStreamTick;
+  const onStreamCompleteRef = useRef(onStreamComplete);
+  onStreamCompleteRef.current = onStreamComplete;
+
+  // Lock whether this specific mounted message should stream ONCE (never re-triggers on parent re-renders)
+  const shouldStreamRef = useRef<boolean | null>(null);
+  if (shouldStreamRef.current === null) {
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (
+      !streamKey ||
+      streamedIds.has(streamKey) ||
+      !isFreshMessageId(streamKey) ||
+      reducedMotion ||
+      tokens.length <= 1
+    ) {
+      if (streamKey) streamedIds.add(streamKey);
+      shouldStreamRef.current = false;
+    } else {
+      streamedIds.add(streamKey);
+      shouldStreamRef.current = true;
+    }
+  }
+  const shouldStream = shouldStreamRef.current;
+
+  const [visibleCount, setVisibleCount] = useState<number>(() =>
+    shouldStream ? 1 : tokens.length
+  );
+
+  useEffect(() => {
+    if (!shouldStream) {
+      setVisibleCount(tokens.length);
+      onStreamCompleteRef.current?.();
+      return;
+    }
+
+    // Adaptive step so short replies feel lively word-by-word and long CVs finish smoothly in ~1.5-2s
+    const step = tokens.length > 120 ? 4 : tokens.length > 65 ? 2 : 1;
+    const intervalMs = tokens.length > 65 ? 22 : 28;
+    let current = 1;
+
+    const timer = window.setInterval(() => {
+      current = Math.min(tokens.length, current + step);
+      setVisibleCount(current);
+      onStreamTickRef.current?.();
+      if (current >= tokens.length) {
+        window.clearInterval(timer);
+        onStreamCompleteRef.current?.();
+      }
+    }, intervalMs);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [shouldStream, tokens.length]);
+
+  const isStreamingNow = shouldStream && visibleCount < tokens.length;
+  const displayedContent = isStreamingNow ? tokens.slice(0, visibleCount).join('') : content;
+
+  const lines = displayedContent.replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
 
   let i = 0;
@@ -186,5 +273,10 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => 
     );
   }
 
-  return <div className="md-msg">{blocks}</div>;
+  return (
+    <div className={`md-msg ${isStreamingNow ? 'is-streaming' : ''}`}>
+      {blocks}
+      {isStreamingNow && <span className="md-stream-cursor" aria-hidden="true" />}
+    </div>
+  );
 };

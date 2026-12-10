@@ -5,6 +5,8 @@ import {
   ChevronUp,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Lock,
   MessageCirclePlus,
   Plus,
@@ -33,6 +35,7 @@ const SECTIONS: Array<{ id: VaultEntry['category']; title: string }> = [
   { id: 'academic', title: 'School' },
   { id: 'professional', title: 'My Stories & Links' },
   { id: 'custom', title: 'Saved Along the Way' },
+  { id: 'secure', title: '🔒 Secured Inputs (On-Device Only)' },
 ];
 
 export const MyInfoView: React.FC<MyInfoViewProps> = ({
@@ -47,6 +50,7 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
   const [newCategory, setNewCategory] = useState<VaultEntry['category']>('personal');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [undoEntry, setUndoEntry] = useState<VaultEntry | null>(null);
   const [showSync, setShowSync] = useState(false);
   const [syncPin, setSyncPin] = useState('');
@@ -256,16 +260,38 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
         </form>
       )}
 
+      {entries.length === 0 && (
+        <section className="info-section-card" style={{ textAlign: 'center', padding: '22px 16px' }}>
+          <p style={{ margin: 0, fontWeight: 700, color: '#0f172a', fontSize: '0.92rem' }}>
+            No details saved in this profile yet
+          </p>
+          <p style={{ margin: '6px 0 0', fontSize: '0.82rem', color: 'var(--muted)' }}>
+            Tell FormBuddy about you in chat or tap <strong>+ Add</strong> above to start saving.
+          </p>
+        </section>
+      )}
+
       {SECTIONS.map((section) => {
         const items = entries.filter((e) => e.category === section.id);
-        if (items.length === 0) return null;
+        const isSecureSection = section.id === 'secure';
+        if (items.length === 0 && !isSecureSection) return null;
 
         return (
-          <section key={section.id} className="info-section-card">
+          <section
+            key={section.id}
+            className={`info-section-card ${isSecureSection ? 'is-secure-section' : ''}`}
+          >
             <h3>{section.title}</h3>
+            {items.length === 0 && isSecureSection && (
+              <p style={{ margin: 0, fontSize: '0.8rem', color: '#64748b', lineHeight: 1.45 }}>
+                No secured items yet — use <strong>🔒</strong> in chat or <strong>+ Add</strong>{' '}
+                above to keep sensitive details masked on-device.
+              </p>
+            )}
             {items.map((entry) => {
               const isCopied = copiedKey === entry.key;
               const isConfirming = confirmDeleteKey === entry.key;
+              const isMasked = isSecureSection && !revealedKeys[entry.key];
               return (
                 <div key={entry.key} className="info-row">
                   <div className="info-row-head">
@@ -294,6 +320,22 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
                         </>
                       ) : (
                         <>
+                          {isSecureSection && (
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              aria-label={isMasked ? `Show ${entry.label}` : `Hide ${entry.label}`}
+                              title={isMasked ? 'Show value' : 'Hide value'}
+                              onClick={() =>
+                                setRevealedKeys((prev) => ({
+                                  ...prev,
+                                  [entry.key]: !prev[entry.key],
+                                }))
+                              }
+                            >
+                              {isMasked ? <Eye size={15} /> : <EyeOff size={15} />}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className={`info-copy-btn ${isCopied ? 'copied' : ''}`}
@@ -319,7 +361,7 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
                     </div>
                   </div>
                   <input
-                    type="text"
+                    type={isMasked ? 'password' : 'text'}
                     className="info-inline-input"
                     value={entry.value}
                     onChange={(e) => onUpsert({ ...entry, value: e.target.value })}

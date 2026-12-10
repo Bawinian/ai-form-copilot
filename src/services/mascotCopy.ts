@@ -12,9 +12,11 @@ export interface MascotCopyInput {
   hasAttemptedFill: boolean;
   isLoadingPage: boolean;
   isAiScanning: boolean;
+  hoppingProgress?: { current: number; total: number; label: string } | null;
   filledCount: number;
   totalFields: number;
   remainingCount: number;
+  electiveUncheckedCount?: number;
   focusedEmptyLabel?: string;
   focusedBoxNumber?: number;
 }
@@ -28,12 +30,28 @@ export function getMascotBubbleCopy(input: MascotCopyInput): MascotBubbleState {
     hasAttemptedFill,
     isLoadingPage,
     isAiScanning,
+    hoppingProgress,
     filledCount,
     totalFields,
     remainingCount,
+    electiveUncheckedCount = 0,
     focusedEmptyLabel,
     focusedBoxNumber,
   } = input;
+
+  if (hoppingProgress) {
+    const shortLbl =
+      hoppingProgress.label.length > 26
+        ? `${hoppingProgress.label.slice(0, 25)}…`
+        : hoppingProgress.label;
+    return {
+      stageKey: 'hopping',
+      headline: `Filling ${hoppingProgress.current} of ${hoppingProgress.total}…`,
+      subtext: `Hopping into “${shortLbl}”`,
+      ctaLabel: 'Skip Animation ⚡',
+      mood: 'excited',
+    };
+  }
 
   if (isLoadingPage) {
     return {
@@ -69,6 +87,15 @@ export function getMascotBubbleCopy(input: MascotCopyInput): MascotBubbleState {
   }
 
   if (remainingCount === 0 && totalFields > 0) {
+    if (electiveUncheckedCount > 0) {
+      return {
+        stageKey: `done-elective-${electiveUncheckedCount}`,
+        headline: 'All required boxes are ready!',
+        subtext: `${electiveUncheckedCount} optional checkbox${electiveUncheckedCount === 1 ? ' is' : 'es are'} still unchecked — peek before submitting.`,
+        ctaLabel: 'Review & Submit',
+        mood: 'celebrate',
+      };
+    }
     return {
       stageKey: 'done',
       headline: 'Woohoo! Every box is ready.',

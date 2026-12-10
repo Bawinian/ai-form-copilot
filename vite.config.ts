@@ -176,11 +176,10 @@ function formProxyPlugin(): Plugin {
           storeSetCookies(new URL(finalUrl).hostname, upstream);
           let html = await upstream.text();
 
-          // Strip meta CSP tags that could interfere with same-origin dev testing
-          html = html.replace(
-            /<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi,
-            ''
-          );
+          // Strip meta CSP tags and SRI integrity attributes that interfere with same-origin dev preview
+          html = html
+            .replace(/<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '')
+            .replace(/\sintegrity=["'][^"']*["']/gi, '');
 
           // DEV-ONLY: Inline external <link rel="stylesheet"> CSS server-side so <base href> / srcDoc CSP cannot block styles in preview
           const stylesheetMatches = Array.from(html.matchAll(/<link\b[^>]*>/gi)).filter((m) =>

@@ -321,6 +321,40 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
     });
   });
 
+  // Always mark the primary Submit button as the LAST numbered item on the form (never auto-clicked!)
+  if (fields.length > 0) {
+    const submitEl = findPrimarySubmitButton(root);
+    if (submitEl) {
+      const submitId = submitEl.getAttribute('id');
+      let submitSelector: string;
+      if (submitId) {
+        submitSelector = `#${CSS.escape(submitId)}`;
+      } else {
+        submitEl.setAttribute('data-copilot-submit', 'true');
+        submitSelector = '[data-copilot-submit="true"]';
+      }
+      const rawSubmitLabel = (
+        (submitEl as HTMLInputElement).value ||
+        submitEl.textContent ||
+        'Submit'
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      fields.push({
+        selector: submitSelector,
+        id: submitId || '',
+        name: submitEl.getAttribute('name') || '',
+        type: 'submit',
+        tagName: submitEl.tagName.toLowerCase() === 'input' ? 'input' : 'button',
+        label: rawSubmitLabel || 'Submit',
+        placeholder: '',
+        required: false,
+        currentValue: '',
+      });
+    }
+  }
+
   return fields;
 }
 
@@ -383,9 +417,13 @@ export function injectInputValue(
   element.dispatchEvent(new view.Event('blur', { bubbles: true }));
 
   const borderColor = isAiGenerated ? '#F59E0B' : '#10B981';
-  const bgTint = isAiGenerated ? '#FFFBEB' : '#ECFDF5';
+  const bgTint = isAiGenerated ? 'rgba(245, 158, 11, 0.16)' : 'rgba(16, 185, 129, 0.16)';
+  const glowRing = isAiGenerated
+    ? '0 0 0 2px rgba(245, 158, 11, 0.22)'
+    : '0 0 0 2px rgba(16, 185, 129, 0.22)';
   element.style.borderColor = borderColor;
   element.style.backgroundColor = bgTint;
+  element.style.boxShadow = glowRing;
   element.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
 }
 
@@ -398,6 +436,7 @@ export function injectFieldValue(
   value: string,
   isAiGenerated: boolean
 ): boolean {
+  if (field.type === 'submit') return false;
   if (field.type === 'radio_group' && field.groupChoices?.length) {
     const resolved = resolveOptionValue(value, field.selectOptions);
     const targetChoice =
@@ -577,16 +616,19 @@ export function scrollAndHighlightField(root: ParentNode, selector: string): boo
 }
 
 /**
- * Locates the primary submit/next/send button on the form, smoothly scrolls it into clear view,
- * and spotlights it with a glowing emerald ring so the user can tap it immediately.
+ * Locates the primary submit/next/send button on the form so it can be marked
+ * as the last numbered step AND spotlighted when ready to submit manually.
  */
-export function scrollAndHighlightSubmitButton(root: ParentNode): boolean {
-  clearActiveFieldHighlight(root);
-
+export function findPrimarySubmitButton(root: ParentNode): HTMLElement | null {
   const isVisibleButton = (el: HTMLElement): boolean => {
     if ((el as HTMLButtonElement).disabled) return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+    const view = el.ownerDocument?.defaultView;
+    if (view) {
+      const style = view.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+    }
+    return true;
   };
 
   // 1. Explicit submit buttons first
@@ -611,11 +653,21 @@ export function scrollAndHighlightSubmitButton(root: ParentNode): boolean {
     isVisibleButton
   );
 
-  const target =
+  return (
     explicitSubmits[explicitSubmits.length - 1] ??
     semanticBtns[semanticBtns.length - 1] ??
-    formButtons[formButtons.length - 1];
+    formButtons[formButtons.length - 1] ??
+    null
+  );
+}
 
+/**
+ * Locates the primary submit/next/send button on the form, smoothly scrolls it into clear view,
+ * and spotlights it with a glowing emerald ring so the user can tap it immediately.
+ */
+export function scrollAndHighlightSubmitButton(root: ParentNode): boolean {
+  clearActiveFieldHighlight(root);
+  const target = findPrimarySubmitButton(root);
   if (!target) return false;
 
   target.dataset.copilotPrevOutline = target.style.outline;
@@ -667,7 +719,7 @@ export function applyBottomClearance(root: ParentNode, clearance = '50vh'): void
   }
 }
 
-export type FieldBadgeStatus = 'empty' | 'vault' | 'ai';
+export type FieldBadgeStatus = 'empty' | 'vault' | 'ai' | 'missing';
 
 export interface FocusedFieldActionOptions {
   selector: string;
@@ -753,6 +805,31 @@ export function syncFieldNumberBadges(
           to {
             opacity: 1;
             transform: translateY(0) scale(1);
+          }
+        }
+        @keyframes fbBadgeVibrate {
+          0%, 100% { transform: translateX(0) scale(1); }
+          18% { transform: translateX(-3px) rotate(-6deg) scale(1.16); }
+          36% { transform: translateX(3px) rotate(6deg) scale(1.16); }
+          54% { transform: translateX(-2.5px) rotate(-4deg) scale(1.12); }
+          72% { transform: translateX(2.5px) rotate(4deg) scale(1.08); }
+          88% { transform: translateX(-1px) scale(1.03); }
+        }
+        @keyframes fbBadgePop {
+          0% { transform: scale(0.85); }
+          48% { transform: scale(1.34); }
+          100% { transform: scale(1); }
+        }
+        .fb-badge.is-vibrating {
+          animation: fbBadgeVibrate 380ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 2;
+        }
+        .fb-badge.is-popping {
+          animation: fbBadgePop 260ms cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .fb-badge.is-vibrating,
+          .fb-badge.is-popping {
+            animation: none !important;
           }
         }
         .fb-focus-pill {
@@ -853,8 +930,12 @@ export function syncFieldNumberBadges(
       return;
     }
 
-    const status = statusBySelector.get(field.selector) ?? 'empty';
+    const rawStatus = statusBySelector.get(field.selector) ?? 'empty';
+    const domMissing = el.dataset.copilotStatus === 'missing';
+    const status: FieldBadgeStatus =
+      rawStatus === 'empty' && domMissing ? 'missing' : rawStatus;
     const isActive = activeSelector === field.selector;
+    const prevStatus = badge.dataset.fbStatus || '';
 
     const rawTop = isIframeDoc ? rect.top - 9 : rect.top - rootRect!.top - 9;
     const rawLeft = isIframeDoc ? rect.right - 13 : rect.right - rootRect!.left - 13;
@@ -865,20 +946,38 @@ export function syncFieldNumberBadges(
 
     const bg = isActive
       ? '#4F46E5'
-      : status === 'vault'
-        ? '#10B981'
-        : status === 'ai'
-          ? '#F59E0B'
-          : '#64748B';
+      : field.type === 'submit'
+        ? '#059669'
+        : status === 'vault'
+          ? '#10B981'
+          : status === 'ai'
+            ? '#F59E0B'
+            : status === 'missing'
+              ? '#EF4444'
+              : '#64748B';
     const shadow = isActive
       ? '0 0 0 3px rgba(79, 70, 229, 0.28), 0 2px 6px rgba(15, 23, 42, 0.2)'
-      : '0 2px 5px rgba(15, 23, 42, 0.18)';
+      : status === 'missing'
+        ? '0 0 0 3px rgba(239, 68, 68, 0.3), 0 2px 6px rgba(239, 68, 68, 0.25)'
+        : '0 2px 5px rgba(15, 23, 42, 0.18)';
 
     badge.textContent = String(index + 1);
     badge.style.display = 'flex';
     badge.style.top = `${Math.round(top)}px`;
     badge.style.left = `${Math.round(left)}px`;
     badge.style.background = bg;
+
+    if (prevStatus !== status) {
+      badge.dataset.fbStatus = status;
+      badge.classList.remove('is-vibrating', 'is-popping');
+      if (status === 'missing') {
+        void badge.offsetWidth;
+        badge.classList.add('is-vibrating');
+      } else if (status === 'vault' || status === 'ai') {
+        void badge.offsetWidth;
+        badge.classList.add('is-popping');
+      }
+    }
     badge.style.boxShadow = shadow;
   });
 

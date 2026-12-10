@@ -1,7 +1,110 @@
 import type { AppSettings, VaultEntry } from '../types/copilot';
 
 const VAULT_STORAGE_KEY = 'form_copilot_local_vault_v1';
+const VAULT_CUSTOMIZED_KEY = 'formbuddy_vault_customized_v1';
+const VAULT_PROFILES_KEY = 'formbuddy_profiles_v1';
+const ACTIVE_PROFILE_KEY = 'formbuddy_active_profile_v1';
 const SETTINGS_STORAGE_KEY = 'form_copilot_settings_v1';
+
+export const DEFAULT_PROFILE_ID = 'default';
+
+export interface VaultProfile {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+const DEFAULT_PROFILES: VaultProfile[] = [
+  { id: DEFAULT_PROFILE_ID, name: 'Default', createdAt: 0 },
+];
+
+function vaultKeyForProfile(profileId: string): string {
+  return profileId === DEFAULT_PROFILE_ID
+    ? VAULT_STORAGE_KEY
+    : `form_copilot_local_vault_profile_${profileId}`;
+}
+
+function customizedKeyForProfile(profileId: string): string {
+  return profileId === DEFAULT_PROFILE_ID
+    ? VAULT_CUSTOMIZED_KEY
+    : `formbuddy_vault_customized_${profileId}`;
+}
+
+export function loadProfiles(): VaultProfile[] {
+  try {
+    const raw = localStorage.getItem(VAULT_PROFILES_KEY);
+    if (!raw) return DEFAULT_PROFILES;
+    const parsed = JSON.parse(raw) as VaultProfile[];
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_PROFILES;
+    if (!parsed.some((p) => p.id === DEFAULT_PROFILE_ID)) {
+      return [...DEFAULT_PROFILES, ...parsed];
+    }
+    return parsed;
+  } catch {
+    return DEFAULT_PROFILES;
+  }
+}
+
+function saveProfiles(profiles: VaultProfile[]): void {
+  localStorage.setItem(VAULT_PROFILES_KEY, JSON.stringify(profiles));
+}
+
+export function getActiveProfileId(): string {
+  try {
+    const id = localStorage.getItem(ACTIVE_PROFILE_KEY) || DEFAULT_PROFILE_ID;
+    const profiles = loadProfiles();
+    return profiles.some((p) => p.id === id) ? id : DEFAULT_PROFILE_ID;
+  } catch {
+    return DEFAULT_PROFILE_ID;
+  }
+}
+
+export function setActiveProfileId(profileId: string): string {
+  const profiles = loadProfiles();
+  const validId = profiles.some((p) => p.id === profileId) ? profileId : DEFAULT_PROFILE_ID;
+  localStorage.setItem(ACTIVE_PROFILE_KEY, validId);
+  return validId;
+}
+
+export function createProfile(name: string): { profiles: VaultProfile[]; created: VaultProfile } {
+  const cleanName = name.trim().slice(0, 24) || 'Profile';
+  const id = `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const created: VaultProfile = { id, name: cleanName, createdAt: Date.now() };
+  const profiles = [...loadProfiles(), created];
+  saveProfiles(profiles);
+  localStorage.setItem(vaultKeyForProfile(id), JSON.stringify([]));
+  setActiveProfileId(id);
+  return { profiles, created };
+}
+
+export function deleteProfile(profileId: string): { profiles: VaultProfile[]; activeId: string } {
+  if (profileId === DEFAULT_PROFILE_ID) {
+    return { profiles: loadProfiles(), activeId: getActiveProfileId() };
+  }
+  const profiles = loadProfiles().filter((p) => p.id !== profileId);
+  saveProfiles(profiles);
+  localStorage.removeItem(vaultKeyForProfile(profileId));
+  localStorage.removeItem(customizedKeyForProfile(profileId));
+  const nextActive = getActiveProfileId() === profileId ? DEFAULT_PROFILE_ID : getActiveProfileId();
+  setActiveProfileId(nextActive);
+  return { profiles, activeId: nextActive };
+}
+
+export function hasUserCustomizedVault(profileId = getActiveProfileId()): boolean {
+  try {
+    return localStorage.getItem(customizedKeyForProfile(profileId)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markVaultCustomized(profileId = getActiveProfileId()): void {
+  try {
+    localStorage.setItem(customizedKeyForProfile(profileId), '1');
+  } catch {
+    // ignore
+  }
+}
 
 export const DEFAULT_VAULT_ENTRIES: VaultEntry[] = [
   { key: 'FIRST_NAME', label: 'First Name', category: 'personal', value: 'Jordan' },
@@ -48,19 +151,51 @@ export const DEFAULT_SETTINGS: AppSettings = {
   zeroExposureMode: true,
 };
 
-export function loadVault(): VaultEntry[] {
+export function isSensitiveVaultEntry(entry: Pick<VaultEntry, 'key' | 'label' | 'value'>): boolean {
+  const meta = `${entry.key} ${entry.label}`.toLowerCase();
+  if (
+    /\b(card|credit|debit|cvv|cvc|security.?code|expir|exp\b|ssn|social.?security|passport|password|passcode|pin\b|bank|routing|iban|swift|tax.?id|tin\b|secret|private)\b/i.test(
+      meta
+    )
+  ) {
+    return true;
+  }
+  const val = (entry.value || '').trim();
+  if (/^(?:\d[ -]*?){13,19}$/.test(val) || /^\d{3}-\d{2}-\d{4}$/.test(val)) {
+    return true;
+  }
+  return false;
+}
+
+export function loadVault(profileId = getActiveProfileId()): VaultEntry[] {
   try {
-    const raw = localStorage.getItem(VAULT_STORAGE_KEY);
-    if (!raw) return DEFAULT_VAULT_ENTRIES;
+    const raw = localStorage.getItem(vaultKeyForProfile(profileId));
+    if (!raw) return profileId === DEFAULT_PROFILE_ID ? DEFAULT_VAULT_ENTRIES : [];
     const parsed = JSON.parse(raw) as VaultEntry[];
-    return Array.isArray(parsed) ? parsed : DEFAULT_VAULT_ENTRIES;
+    if (!Array.isArray(parsed)) {
+      return profileId === DEFAULT_PROFILE_ID ? DEFAULT_VAULT_ENTRIES : [];
+    }
+    // Non-destructive migration: promote legacy cached sensitive items to category: 'secure'
+    // while keeping 100% of their key, label, value, and updatedAt untouched.
+    let migrated = false;
+    const normalized = parsed.map((item) => {
+      if (item.category !== 'secure' && isSensitiveVaultEntry(item)) {
+        migrated = true;
+        return { ...item, category: 'secure' as const };
+      }
+      return item;
+    });
+    if (migrated) {
+      saveVault(normalized, profileId);
+    }
+    return normalized;
   } catch {
-    return DEFAULT_VAULT_ENTRIES;
+    return profileId === DEFAULT_PROFILE_ID ? DEFAULT_VAULT_ENTRIES : [];
   }
 }
 
-export function saveVault(entries: VaultEntry[]): void {
-  localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(entries));
+export function saveVault(entries: VaultEntry[], profileId = getActiveProfileId()): void {
+  localStorage.setItem(vaultKeyForProfile(profileId), JSON.stringify(entries));
 }
 
 export function normalizeVaultKey(raw: string): string {
@@ -88,10 +223,17 @@ export interface SafeVaultSaveResult {
 
 export function upsertVaultEntry(entry: VaultEntry): VaultEntry[] {
   const normalizedKey = normalizeVaultKey(entry.key || entry.label);
+  const effectiveCategory: VaultEntry['category'] =
+    entry.category === 'secure' || isSensitiveVaultEntry(entry) ? 'secure' : entry.category;
 
   const current = loadVault();
   const idx = current.findIndex((item) => item.key === normalizedKey);
-  const nextEntry: VaultEntry = { ...entry, key: normalizedKey, updatedAt: Date.now() };
+  const nextEntry: VaultEntry = {
+    ...entry,
+    key: normalizedKey,
+    category: effectiveCategory,
+    updatedAt: Date.now(),
+  };
 
   const updated =
     idx >= 0
@@ -99,6 +241,7 @@ export function upsertVaultEntry(entry: VaultEntry): VaultEntry[] {
       : [...current, nextEntry];
 
   saveVault(updated);
+  markVaultCustomized();
   return updated;
 }
 
@@ -112,6 +255,8 @@ export function upsertVaultEntry(entry: VaultEntry): VaultEntry[] {
 export function safeSaveVaultEntry(entry: VaultEntry): SafeVaultSaveResult {
   const normalizedKey = normalizeVaultKey(entry.key || entry.label) || `INFO_${Date.now()}`;
   const cleanValue = entry.value.trim();
+  const effectiveCategory: VaultEntry['category'] =
+    entry.category === 'secure' || isSensitiveVaultEntry(entry) ? 'secure' : entry.category;
   const current = loadVault();
 
   const existing = current.find(
@@ -125,6 +270,7 @@ export function safeSaveVaultEntry(entry: VaultEntry): SafeVaultSaveResult {
     const nextEntry: VaultEntry = {
       ...entry,
       key: existing?.key || normalizedKey,
+      category: effectiveCategory,
       value: cleanValue,
       updatedAt: Date.now(),
     };
@@ -132,10 +278,12 @@ export function safeSaveVaultEntry(entry: VaultEntry): SafeVaultSaveResult {
       ? current.map((item) => (item.key === existing.key ? nextEntry : item))
       : [...current, nextEntry];
     saveVault(updated);
+    markVaultCustomized();
     return { vault: updated, savedEntry: nextEntry };
   }
 
-  // Conflict! Save incoming value under a date-tagged key so nothing is silently overwritten
+  // Update-first + dated backup: update the active key immediately so forms use the new detail,
+  // and archive the former value with today's date stamp so nothing is ever lost.
   const now = new Date();
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -147,28 +295,38 @@ export function safeSaveVaultEntry(entry: VaultEntry): SafeVaultSaveResult {
     year: 'numeric',
   });
 
-  let datedKey = `${existing.key}_${dateTag}`;
+  let datedKey = `${existing.key}_BACKUP_${dateTag}`;
   let suffix = 2;
   while (current.some((item) => item.key === datedKey)) {
-    datedKey = `${existing.key}_${dateTag}_${suffix}`;
+    datedKey = `${existing.key}_BACKUP_${dateTag}_${suffix}`;
     suffix++;
   }
 
-  const datedLabel = `${existing.label} (${prettyDate})`;
-  const datedEntry: VaultEntry = {
+  const datedLabel = `${existing.label} (Backup • ${prettyDate})`;
+  const backupEntry: VaultEntry = {
     key: datedKey,
     label: datedLabel,
-    category: entry.category || existing.category,
+    category: existing.category === 'secure' ? 'secure' : 'custom',
+    value: existing.value,
+    updatedAt: existing.updatedAt ?? Date.now(),
+  };
+
+  const updatedActiveEntry: VaultEntry = {
+    ...existing,
     value: cleanValue,
     updatedAt: Date.now(),
   };
 
-  const updated = [...current, datedEntry];
+  const updated = [
+    ...current.map((item) => (item.key === existing.key ? updatedActiveEntry : item)),
+    backupEntry,
+  ];
   saveVault(updated);
+  markVaultCustomized();
 
   return {
     vault: updated,
-    savedEntry: datedEntry,
+    savedEntry: updatedActiveEntry,
     conflict: {
       existingKey: existing.key,
       existingLabel: existing.label,
@@ -196,17 +354,25 @@ export function resolveVaultConflictReplace(
       item.key === existingKey ? { ...item, value: newValue, updatedAt: Date.now() } : item
     );
   saveVault(updated);
+  markVaultCustomized();
   return updated;
 }
 
 export function deleteVaultEntry(key: string): VaultEntry[] {
   const updated = loadVault().filter((item) => item.key !== key);
   saveVault(updated);
+  markVaultCustomized();
   return updated;
 }
 
 export function wipeVaultAndSettings(): void {
-  localStorage.removeItem(VAULT_STORAGE_KEY);
+  const profiles = loadProfiles();
+  for (const p of profiles) {
+    localStorage.removeItem(vaultKeyForProfile(p.id));
+    localStorage.removeItem(customizedKeyForProfile(p.id));
+  }
+  localStorage.removeItem(VAULT_PROFILES_KEY);
+  localStorage.removeItem(ACTIVE_PROFILE_KEY);
   localStorage.removeItem(SETTINGS_STORAGE_KEY);
 }
 

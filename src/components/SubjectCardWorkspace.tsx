@@ -9,7 +9,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
-  FileText,
   Lock,
   Maximize2,
   Minimize2,
@@ -38,9 +37,16 @@ import {
   type FieldBadgeStatus,
   type FocusedFieldActionOptions,
 } from '../engine/domBridge';
+import { FormLaserPointer } from '../engine/laserPointer';
 import { chatWithFormFillaField, runLayer2CoPilot } from '../services/aiCopilot';
 import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFeel';
-import { formatValueForField, getFieldGuidance, resolveOptionValue } from '../services/fieldHelpers';
+import {
+  formatValueForField,
+  getFieldGuidance,
+  isStrictTemporalValid,
+  isTemporalFieldType,
+  resolveOptionValue,
+} from '../services/fieldHelpers';
 import { fetchExternalFormHtml } from '../services/formFetcher';
 import { runLayer1Matcher } from '../services/layer1Matcher';
 import { getMascotBubbleCopy } from '../services/mascotCopy';
@@ -190,6 +196,14 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
   const [hasAttemptedFill, setHasAttemptedFill] = useState(false);
   const [bubbleDismissed, setBubbleDismissed] = useState(false);
+  const [temporalDraft, setTemporalDraft] = useState<string | null>(null);
+  const [bubbleRevealed, setBubbleRevealed] = useState(false);
+  const [hoppingProgress, setHoppingProgress] = useState<{
+    current: number;
+    total: number;
+    label: string;
+  } | null>(null);
+  const skipFillAnimRef = useRef(false);
   const [mascotBottomOffset, setMascotBottomOffset] = useState(18);
   const [isDraggingMascot, setIsDraggingMascot] = useState(false);
   const mascotDragRef = useRef<{
@@ -197,18 +211,56 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     startBottom: number;
     moved: boolean;
   } | null>(null);
+
+  // Delightful 650ms entrance delay so Pip peeks first, then her glowing speech bubble pops in
+  useEffect(() => {
+    setBubbleRevealed(false);
+    const timer = window.setTimeout(() => setBubbleRevealed(true), 650);
+    return () => window.clearTimeout(timer);
+  }, [threadId, url]);
   const [canUndoBatch, setCanUndoBatch] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const [allFields, setAllFields] = useState<ScrapedField[]>([]);
   const [appliedMappings, setAppliedMappings] = useState<HydratedFieldMapping[]>([]);
   const [activeIdx, setActiveIdx] = useState<number>(0);
+  useEffect(() => {
+    setTemporalDraft(null);
+  }, [activeIdx, threadId]);
   const [focusedSelector, setFocusedSelector] = useState<string | null>(null);
   const [fieldChats, setFieldChats] = useState<Record<string, FieldChatMessage[]>>({});
 
   const [askText, setAskText] = useState('');
+  const [askPulse, setAskPulse] = useState(false);
   const [saveToMyInfo, setSaveToMyInfo] = useState(true);
   const [showMoreTools, setShowMoreTools] = useState(false);
+
+  const askInputRef = useRef<HTMLInputElement | null>(null);
+  const laserRef = useRef<FormLaserPointer | null>(null);
+  const laserDocRef = useRef<Document | null>(null);
+
+  const getOrCreateLaser = useCallback((root: ParentNode): FormLaserPointer => {
+    const doc =
+      root instanceof Document
+        ? root
+        : (root as Element).ownerDocument ?? document;
+    if (laserRef.current && laserRef.current.isAlive() && laserDocRef.current === doc) {
+      return laserRef.current;
+    }
+    laserRef.current?.destroy();
+    const next = new FormLaserPointer(root);
+    laserRef.current = next;
+    laserDocRef.current = doc;
+    return next;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      laserRef.current?.destroy();
+      laserRef.current = null;
+      laserDocRef.current = null;
+    };
+  }, []);
 
   const switchPane = useCallback((next: 'form' | 'assistant') => {
     setActivePane((prev) => {
@@ -349,12 +401,13 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
   const emitSnapshot = useCallback(
     (fieldsList: ScrapedField[], mappingsList: HydratedFieldMapping[], attempted: boolean) => {
+      const fillable = fieldsList.filter((f) => f.type !== 'submit');
       const filledSet = new Set(mappingsList.map((m) => m.selector));
-      const missing = fieldsList.filter((f) => !filledSet.has(f.selector));
-      onProgressChangeRef.current(mappingsList.length, fieldsList.length);
+      const missing = fillable.filter((f) => !filledSet.has(f.selector));
+      onProgressChangeRef.current(mappingsList.length, fillable.length);
       onSnapshotChangeRef.current({
         hasAttemptedFill: attempted,
-        totalFields: fieldsList.length,
+        totalFields: fillable.length,
         filledCount: mappingsList.length,
         missingFields: missing,
       });
@@ -500,9 +553,13 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         const sel = fieldsList[clamped].selector;
         if (scrollOnForm) scrollAndHighlightField(root, sel);
         refreshBadges(root, fieldsList, mappingsList, sel);
+        const targetEl = root.querySelector<HTMLElement>(sel);
+        if (targetEl) {
+          void getOrCreateLaser(root).restOnElement(targetEl, { scroll: scrollOnForm });
+        }
       }
     },
-    [getFormRoot, refreshBadges]
+    [getFormRoot, getOrCreateLaser, refreshBadges]
   );
 
   // Passive scan on load (does NOT auto-fill until FAB or "Fill my form right now" is triggered)
@@ -642,22 +699,64 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       setBubbleDismissed(false);
       setToastMsg(null);
 
-      // Layer 1 ($0 local vault fill)
+      // Layer 1 ($0 local vault fill) — sorted strictly in #1 → #2 → #3 visual badge order!
       const layer1 = runLayer1Matcher(scraped, vault);
-      const hydrated1 = hydrateFieldMappings(layer1.matched, vault, scraped, 'layer1');
+      const orderBySelector = new Map(scraped.map((f, idx) => [f.selector, idx]));
+      const fieldBySelector = new Map(scraped.map((f) => [f.selector, f]));
+      const isFalsyCheckboxVal = (sel: string, val: string) => {
+        const meta = fieldBySelector.get(sel);
+        if (!meta || (meta.type !== 'checkbox' && meta.type !== 'checkbox_group')) return false;
+        return !val.trim() || /^(false|no|0|off|unchecked)$/i.test(val.trim());
+      };
+
+      const hydrated1 = hydrateFieldMappings(layer1.matched, vault, scraped, 'layer1')
+        .filter((m) => !isFalsyCheckboxVal(m.selector, m.hydratedValue))
+        .sort(
+          (a, b) =>
+            (orderBySelector.get(a.selector) ?? 999) - (orderBySelector.get(b.selector) ?? 999)
+        );
 
       const existingMap = new Map(appliedMappingsRef.current.map((m) => [m.selector, m]));
       const newlyFilledSelectors: string[] = [];
+      skipFillAnimRef.current = false;
 
-      isApplyingRef.current = true;
-      try {
-        for (const item of hydrated1) {
-          if (!existingMap.has(item.selector)) newlyFilledSelectors.push(item.selector);
-          existingMap.set(item.selector, item);
+      if (hydrated1.length > 0) {
+        const laser = getOrCreateLaser(root);
+        try {
+          for (let i = 0; i < hydrated1.length; i += 1) {
+            const item = hydrated1[i];
+            if (!existingMap.has(item.selector)) newlyFilledSelectors.push(item.selector);
+            existingMap.set(item.selector, item);
+
+            if (!skipFillAnimRef.current) {
+              const boxNum = (orderBySelector.get(item.selector) ?? i) + 1;
+              setHoppingProgress({
+                current: i + 1,
+                total: hydrated1.length,
+                label: `#${boxNum} ${item.label}`,
+              });
+              const targetEl = root.querySelector<HTMLElement>(item.selector);
+              if (targetEl) {
+                await laser.moveToElement(targetEl);
+              }
+            } else {
+              laser.hide();
+            }
+
+            isApplyingRef.current = true;
+            try {
+              applyHydratedMappings(root, [item], scraped);
+            } finally {
+              isApplyingRef.current = false;
+            }
+
+            if (!skipFillAnimRef.current) {
+              setAppliedMappings(Array.from(existingMap.values()));
+            }
+          }
+        } finally {
+          setHoppingProgress(null);
         }
-        applyHydratedMappings(root, hydrated1, scraped);
-      } finally {
-        isApplyingRef.current = false;
       }
 
       let currentMerged = Array.from(existingMap.values());
@@ -666,7 +765,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       persistSnapshotFromDom(root);
 
       const filledSet = new Set(currentMerged.map((m) => m.selector));
-      const unmatched = scraped.filter((f) => !filledSet.has(f.selector));
+      const unmatched = scraped.filter((f) => f.type !== 'submit' && !filledSet.has(f.selector));
 
       // Layer 2 Batch DeepSeek Triage (zero PII, prefix-cached, quiz/choice & essay smart fill)
       if (unmatched.length > 0 && getEffectiveApiKey(settings)) {
@@ -675,20 +774,55 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
           const result = await runLayer2CoPilot(unmatched, vault, settings);
           const rawMappings = result.response.field_mappings ?? [];
           const hydrated2 = hydrateFieldMappings(rawMappings, vault, unmatched, 'layer2').filter(
-            (m) => m.hydratedValue.trim().length > 0 && !/\{\{[A-Z0-9_]+\}\}/.test(m.hydratedValue)
+            (m) =>
+              m.hydratedValue.trim().length > 0 &&
+              !/\{\{[A-Z0-9_]+\}\}/.test(m.hydratedValue) &&
+              !isFalsyCheckboxVal(m.selector, m.hydratedValue)
           );
 
           if (hydrated2.length > 0) {
-            isApplyingRef.current = true;
+            const sorted2 = [...hydrated2].sort(
+              (a, b) =>
+                (orderBySelector.get(a.selector) ?? 999) -
+                (orderBySelector.get(b.selector) ?? 999)
+            );
+            const laser2 = !skipFillAnimRef.current ? getOrCreateLaser(root) : null;
             try {
-              applyHydratedMappings(root, hydrated2, scraped);
+              for (let i = 0; i < sorted2.length; i += 1) {
+                const m = sorted2[i];
+                if (!existingMap.has(m.selector)) newlyFilledSelectors.push(m.selector);
+                existingMap.set(m.selector, m);
+
+                if (laser2 && !skipFillAnimRef.current) {
+                  const boxNum = (orderBySelector.get(m.selector) ?? i) + 1;
+                  setHoppingProgress({
+                    current: i + 1,
+                    total: sorted2.length,
+                    label: `#${boxNum} ${m.label}`,
+                  });
+                  const targetEl = root.querySelector<HTMLElement>(m.selector);
+                  if (targetEl) {
+                    await laser2.moveToElement(targetEl);
+                  }
+                } else {
+                  laser2?.hide();
+                }
+
+                isApplyingRef.current = true;
+                try {
+                  applyHydratedMappings(root, [m], scraped);
+                } finally {
+                  isApplyingRef.current = false;
+                }
+
+                if (!skipFillAnimRef.current) {
+                  setAppliedMappings(Array.from(existingMap.values()));
+                }
+              }
             } finally {
-              isApplyingRef.current = false;
+              setHoppingProgress(null);
             }
-            for (const m of hydrated2) {
-              if (!existingMap.has(m.selector)) newlyFilledSelectors.push(m.selector);
-              existingMap.set(m.selector, m);
-            }
+
             currentMerged = Array.from(existingMap.values());
             setAppliedMappings(currentMerged);
             emitSnapshot(scraped, currentMerged, true);
@@ -701,6 +835,38 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         }
       }
 
+      const postLaserFilledSet = new Set(currentMerged.map((m) => m.selector));
+      const finalMissing = scraped.filter(
+        (f) =>
+          f.type !== 'submit' &&
+          !postLaserFilledSet.has(f.selector) &&
+          (f.required || !/\boptional\b/i.test(f.label)) &&
+          !/promo\s*code/i.test(f.label)
+      );
+
+      // Beat 2: After the laser fill pass finishes, highlight REQUIRED unfilled boxes in translucent red ONE BY ONE
+      if (finalMissing.length > 0) {
+        for (let i = 0; i < finalMissing.length; i += 1) {
+          const mf = finalMissing[i];
+          const el = root.querySelector<HTMLElement>(mf.selector);
+          if (!el) continue;
+
+          if (!skipFillAnimRef.current) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+
+          el.style.borderColor = '#EF4444';
+          el.style.backgroundColor = 'rgba(239, 68, 68, 0.14)';
+          el.style.boxShadow = '0 0 0 2px rgba(239, 68, 68, 0.24)';
+          el.dataset.copilotStatus = 'missing';
+          refreshBadges(root, scraped, currentMerged, null);
+
+          if (!skipFillAnimRef.current) {
+            await new Promise((r) => window.setTimeout(r, 130));
+          }
+        }
+      }
+
       if (newlyFilledSelectors.length > 0) {
         hapticSuccess();
         lastBatchSelectorsRef.current = newlyFilledSelectors;
@@ -708,21 +874,35 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         window.setTimeout(() => setCanUndoBatch(false), 6000);
       }
 
-      // Highlight the first empty field (or first amber AI field) so Paint-by-Numbers points right at it
+      // Highlight the first empty fillable field (or land on the final Submit step when all done!)
       const finalFilledSet = new Set(currentMerged.map((m) => m.selector));
-      const firstEmptyIdx = scraped.findIndex((f) => !finalFilledSet.has(f.selector));
+      const firstEmptyIdx = scraped.findIndex(
+        (f) => f.type !== 'submit' && !finalFilledSet.has(f.selector)
+      );
+      const submitIdx = scraped.findIndex((f) => f.type === 'submit');
       const nextIdx =
         firstEmptyIdx >= 0
           ? firstEmptyIdx
-          : Math.max(
-              0,
-              scraped.findIndex((f) =>
-                currentMerged.some((m) => m.selector === f.selector && m.is_ai_generated)
-              )
-            );
+          : submitIdx >= 0
+            ? submitIdx
+            : Math.max(
+                0,
+                scraped.findIndex((f) =>
+                  currentMerged.some((m) => m.selector === f.selector && m.is_ai_generated)
+                )
+              );
       selectFieldIndex(nextIdx, scraped, currentMerged, true);
     },
-    [getFormRoot, domain, vault, settings, emitSnapshot, persistSnapshotFromDom, selectFieldIndex]
+    [
+      getFormRoot,
+      getOrCreateLaser,
+      domain,
+      vault,
+      settings,
+      emitSnapshot,
+      persistSnapshotFromDom,
+      selectFieldIndex,
+    ]
   );
 
   const handleUndoLastBatch = () => {
@@ -886,10 +1066,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             matched.selector,
             matched.selector
           );
+          void getOrCreateLaser(root).restOnElement(el, { scroll: false });
         }
       }
     },
-    [getFormRoot, refreshBadges]
+    [getFormRoot, getOrCreateLaser, refreshBadges]
   );
 
   const handleFieldBlurFromPage = useCallback(() => {
@@ -1112,7 +1293,61 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     const root = getFormRoot();
     if (!field || !root) return;
 
-    let finalVal = shouldFormat ? formatValueForField(rawValue, field) : rawValue;
+    const isTemporal = isTemporalFieldType(field.type);
+    let finalVal = shouldFormat || isTemporal ? formatValueForField(rawValue, field) : rawValue;
+
+    // For strict HTML5 date/time pickers: if the value isn't valid strict format yet (e.g. mid-typing
+    // or natural language like "next Friday"), never falsely mark it Filled ✓!
+    if (isTemporal && finalVal.trim() && !isStrictTemporalValid(finalVal, field.type)) {
+      if (shouldFormat && getEffectiveApiKey(settings)) {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        void chatWithFormFillaField({
+          field,
+          userMessage: `Translate "${finalVal}" into strict HTML5 ${field.type} picker format (today is ${todayIso}).`,
+          fieldHistory: [],
+          currentFieldStatus: 'empty',
+          vault: vaultRef.current,
+          settings,
+        })
+          .then((res) => {
+            const translated =
+              typeof res.fill_value === 'string'
+                ? formatValueForField(res.fill_value, field)
+                : '';
+            const liveRoot = getFormRoot();
+            if (translated && isStrictTemporalValid(translated, field.type) && liveRoot) {
+              isApplyingRef.current = true;
+              try {
+                injectFieldValue(liveRoot, field, translated, true);
+              } finally {
+                isApplyingRef.current = false;
+              }
+              persistSnapshotFromDom(liveRoot);
+              const nextItem: HydratedFieldMapping = {
+                selector: field.selector,
+                value: translated,
+                tokenizedValue: translated,
+                hydratedValue: translated,
+                confidence: 1,
+                is_ai_generated: true,
+                source: 'layer2_ai',
+                label: field.label,
+              };
+              const nextList = [
+                ...appliedMappingsRef.current.filter((m) => m.selector !== field.selector),
+                nextItem,
+              ];
+              setAppliedMappings(nextList);
+              emitSnapshot(allFieldsRef.current, nextList, true);
+              setToastMsg(`Translated “${finalVal}” → ${translated}`);
+              window.setTimeout(() => setToastMsg(null), 2600);
+            }
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
     if (finalVal.trim() && (field.tagName === 'select' || field.type === 'radio_group')) {
       const resolvedOpt = resolveOptionValue(finalVal, field.selectOptions);
       if (field.type === 'radio_group') {
@@ -1360,9 +1595,21 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   };
 
   const mappingBySelector = new Map(appliedMappings.map((m) => [m.selector, m]));
-  const totalFields = allFields.length;
+  const fillableFields = allFields.filter((f) => f.type !== 'submit');
+  const totalFields = fillableFields.length;
   const filledCount = appliedMappings.length;
-  const remainingCount = Math.max(0, totalFields - filledCount);
+  const isCheckboxField = (f: ScrapedField) =>
+    f.type === 'checkbox' || f.type === 'checkbox_group';
+  const isRequiredCheckbox = (f: ScrapedField) =>
+    Boolean(f.required) ||
+    /agree|terms|privacy|consent|certify|accept|confirm|acknowledge/i.test(f.label);
+  const electiveUncheckedCheckboxes = fillableFields.filter(
+    (f) => !mappingBySelector.has(f.selector) && isCheckboxField(f) && !isRequiredCheckbox(f)
+  );
+  const requiredRemainingFields = fillableFields.filter(
+    (f) => !mappingBySelector.has(f.selector) && !(isCheckboxField(f) && !isRequiredCheckbox(f))
+  );
+  const remainingCount = requiredRemainingFields.length;
   const currentField = allFields[activeIdx] ?? null;
   const currentMapping = currentField ? mappingBySelector.get(currentField.selector) : undefined;
   const prevField = activeIdx > 0 ? allFields[activeIdx - 1] : null;
@@ -1388,6 +1635,64 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
   const renderMirroredControl = () => {
     if (!currentField) return null;
+
+    if (currentField.type === 'submit') {
+      return (
+        <div
+          className="mirrored-submit-card"
+          style={{
+            marginTop: 8,
+            padding: '10px 12px',
+            borderRadius: 14,
+            background: remainingCount === 0 ? '#ecfdf5' : '#fffbeb',
+            border: `1.5px solid ${remainingCount === 0 ? '#6ee7b7' : '#fcd34d'}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ fontSize: '0.8rem', color: '#0f172a', lineHeight: 1.4 }}>
+            {remainingCount === 0 ? (
+              <>
+                <strong>Finish line!</strong> Every required box is ready. Tap below to spotlight{' '}
+                <strong>{currentField.label}</strong> on the form and submit manually.
+              </>
+            ) : (
+              <>
+                <strong>{remainingCount} required box{remainingCount === 1 ? '' : 'es'} still left</strong>{' '}
+                before submitting — or spotlight <strong>{currentField.label}</strong> on the form now.
+              </>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="celebrate-btn"
+              style={{ padding: '7px 12px' }}
+              onClick={goToSubmitButton}
+            >
+              Spotlight “{currentField.label}” →
+            </button>
+            {remainingCount > 0 && (
+              <button
+                type="button"
+                className="ic-secondary-btn"
+                style={{ padding: '6px 10px', fontSize: '0.76rem' }}
+                onClick={() => {
+                  const firstMissing = allFields.findIndex(
+                    (f) => f.type !== 'submit' && !mappingBySelector.has(f.selector)
+                  );
+                  if (firstMissing >= 0) selectFieldIndex(firstMissing, undefined, undefined, true);
+                }}
+              >
+                Back to missing boxes
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     const currentValue = currentMapping?.hydratedValue ?? '';
     const isCheckable = currentField.type === 'checkbox' || currentField.type === 'radio';
 
@@ -1526,37 +1831,63 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       );
     }
 
-    const inputType = ['email', 'tel', 'date', 'number', 'url', 'password'].includes(
-      currentField.type
-    )
-      ? currentField.type
-      : 'text';
+    const isTemporal = isTemporalFieldType(currentField.type);
+    const inputType = isTemporal
+      ? 'text'
+      : ['email', 'tel', 'number', 'url', 'password'].includes(currentField.type)
+        ? currentField.type
+        : 'text';
+    const displayValue = isTemporal ? (temporalDraft ?? currentValue) : currentValue;
 
     return (
       <div className="mirrored-input-row">
         <input
           type={inputType}
           className={`mirrored-field-control ${currentStatusClass}`}
-          value={currentValue}
-          placeholder={`Type ${currentField.label}…`}
-          onChange={(e) => applyValueToActiveField(e.target.value, false, false, false)}
+          value={displayValue}
+          placeholder={
+            currentField.type === 'time'
+              ? 'Type time directly (e.g. 7:15 pm)…'
+              : currentField.type === 'date'
+                ? 'Type date directly (e.g. 2026-05-12)…'
+                : `Type ${currentField.label} directly…`
+          }
+          onChange={(e) => {
+            if (isTemporal) setTemporalDraft(e.target.value);
+            applyValueToActiveField(e.target.value, false, false, false);
+          }}
           onBlur={(e) => {
             if (e.target.value.trim()) {
               applyValueToActiveField(e.target.value, false, true, true);
             }
           }}
         />
-        {currentValue && (
+        {displayValue && (
           <button
             type="button"
             className="mirrored-clear-btn"
             aria-label="Clear field"
             title="Clear"
-            onClick={clearActiveField}
+            onClick={() => {
+              setTemporalDraft(null);
+              clearActiveField();
+            }}
           >
             <X size={14} />
           </button>
         )}
+        <button
+          type="button"
+          className="mirrored-check-btn"
+          aria-label="Confirm and go to next box"
+          title="Confirm & Next box"
+          onClick={() => {
+            hapticSnap();
+            selectFieldIndex(activeIdx + 1, undefined, undefined, true);
+          }}
+        >
+          <Check size={14} />
+        </button>
       </div>
     );
   };
@@ -1569,39 +1900,73 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       className={`workspace-screen ${isImmersive ? 'immersive-fullscreen' : ''}`}
       style={{ padding: isImmersive ? 0 : '4px 0 0', gap: 0 }}
     >
-      {/* Top Sliding Segmented Pager Bar (Hidden in Immersive Full Screen or Keyboard-Compact Assistant) */}
+      {/* Unified Single In-App Browser Bar (Replaces redundant double top bar) */}
       {!isImmersive && !hidePagerForKeyboard && (
-        <div className="horizontal-pager-bar">
-          <div className={`pager-segmented-track ${activePane === 'assistant' ? 'right' : ''}`}>
-            <span className="pager-slider-thumb" aria-hidden="true" />
+        <div className="unified-browser-bar">
+          <button
+            type="button"
+            className="browser-back-btn"
+            aria-label="Back to chat"
+            onClick={() => {
+              onFullScreenChange(false);
+              onExitToChat?.();
+            }}
+          >
+            <ArrowLeft size={17} />
+            <span>Chat</span>
+          </button>
+
+          <div className="browser-address-pill" title={domain}>
+            <Lock size={12} style={{ flexShrink: 0, color: '#10b981' }} />
+            <span className="browser-domain-text">{domain}</span>
+            {isLiveUrl && (
+              <>
+                <button
+                  type="button"
+                  className="browser-mini-btn"
+                  title="Zoom page (100% / 75% / 50%)"
+                  onClick={() => setPageZoom((z) => (z === 1 ? 0.75 : z === 0.75 ? 0.5 : 1))}
+                >
+                  {Math.round(pageZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  className="browser-mini-btn"
+                  title="Rescan form"
+                  onClick={() => {
+                    const root = getFormRoot();
+                    if (root) passiveScanRoot(root);
+                  }}
+                >
+                  <RefreshCw size={13} />
+                </button>
+              </>
+            )}
             <button
               type="button"
-              className={`pager-pill ${activePane === 'form' ? 'active' : ''}`}
-              data-haptic="custom"
-              onClick={() => switchPane('form')}
+              className="browser-mini-btn"
+              title={expanded ? 'Exit full screen' : 'Full screen'}
+              onClick={() => onFullScreenChange(!expanded)}
             >
-              <FileText size={14} />
-              <span>
-                Form {totalFields > 0 ? `(${filledCount}/${totalFields})` : ''}
-              </span>
-            </button>
-            <button
-              type="button"
-              className={`pager-pill ${activePane === 'assistant' ? 'active' : ''}`}
-              data-haptic="custom"
-              onClick={() => switchPane('assistant')}
-            >
-              <Sparkles size={14} />
-              <span>
-                FormFilla
-                {currentField
-                  ? ` • #${activeIdx + 1}`
-                  : remainingCount > 0
-                    ? ` • ${remainingCount} left`
-                    : ''}
-              </span>
+              {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
           </div>
+
+          <button
+            type="button"
+            className={`browser-formfilla-toggle ${activePane === 'assistant' ? 'is-open' : ''}`}
+            data-haptic="custom"
+            onClick={() => switchPane(activePane === 'assistant' ? 'form' : 'assistant')}
+          >
+            <Sparkles size={14} />
+            <span>
+              {activePane === 'assistant'
+                ? `Form (${filledCount}/${totalFields})`
+                : remainingCount > 0
+                  ? `FormFilla (${remainingCount})`
+                  : 'FormFilla'}
+            </span>
+          </button>
         </div>
       )}
 
@@ -1831,15 +2196,17 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* Unified Lively Pip the Owl + Plush Speech Bubble (Pre-fill & Post-fill) */}
+            {/* Unified Lively Pip the Owl + Delayed Glowing Speech Bubble (Pre-fill, Hopping & Post-fill) */}
             {(() => {
               const bubbleState = getMascotBubbleCopy({
                 hasAttemptedFill,
                 isLoadingPage,
                 isAiScanning,
+                hoppingProgress,
                 filledCount,
                 totalFields,
                 remainingCount,
+                electiveUncheckedCount: electiveUncheckedCheckboxes.length,
                 focusedEmptyLabel: currentField && !currentMapping ? currentField.label : undefined,
                 focusedBoxNumber: currentField && !currentMapping ? activeIdx + 1 : undefined,
               });
@@ -1847,6 +2214,10 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                 totalFields > 0 ? Math.min(100, Math.round((filledCount / totalFields) * 100)) : 0;
 
               const handlePrimaryBubbleAction = () => {
+                if (hoppingProgress) {
+                  skipFillAnimRef.current = true;
+                  return;
+                }
                 if (!hasAttemptedFill) {
                   void triggerFillFormNow();
                 } else {
@@ -1900,10 +2271,12 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                   className={`mascot-peek-wrap duo-mascot-dock ${isDraggingMascot ? 'is-dragging' : ''}`}
                   style={{ bottom: `${mascotBottomOffset}px` }}
                 >
-                  {!bubbleDismissed && (
+                  {bubbleRevealed && !bubbleDismissed && (
                     <div
                       key={bubbleState.stageKey}
-                      className="mascot-speech-bubble duo-plush-bubble"
+                      className={`mascot-speech-bubble duo-plush-bubble duo-glow-bubble ${
+                        hoppingProgress ? 'is-hopping' : ''
+                      }`}
                       role="button"
                       tabIndex={0}
                       onClick={handlePrimaryBubbleAction}
@@ -1942,7 +2315,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                           type="button"
                           className="mascot-speech-cta duo-bubble-cta"
                           data-haptic="custom"
-                          disabled={isLoadingPage || isAiScanning}
+                          disabled={!hoppingProgress && (isLoadingPage || isAiScanning)}
                           onClick={(e) => {
                             e.stopPropagation();
                             handlePrimaryBubbleAction();
@@ -2003,58 +2376,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
           >
             <div className="assistant-shell">
               <div className={`assistant-column ${isKeyboardOpen ? 'keyboard-compact' : ''}`}>
-                {/* Top Auto-Centering Paint-by-Numbers Bubble Strip */}
-                {totalFields > 0 && (
-                  <div className="number-strip-bar">
-                    <button
-                      type="button"
-                      className="num-nav-btn"
-                      aria-label="Previous box"
-                      onClick={() => selectFieldIndex(activeIdx - 1, undefined, undefined, false)}
-                    >
-                      <ChevronLeft size={16} />
-                    </button>
-
-                    <div ref={bubbleStripRef} className="h-scroll-strip" style={{ flex: 1 }}>
-                      {allFields.map((f, idx) => {
-                        const m = mappingBySelector.get(f.selector);
-                        const cls =
-                          idx === activeIdx
-                            ? 'active'
-                            : !m
-                              ? ''
-                              : m.is_ai_generated
-                                ? 'ai'
-                                : 'vault';
-                        return (
-                          <button
-                            key={f.selector}
-                            ref={(el) => {
-                              bubbleBtnRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            className={`number-bubble-pill ${cls}`}
-                            onClick={() => selectFieldIndex(idx, undefined, undefined, false)}
-                          >
-                            <span>#{idx + 1}</span>
-                            {m ? <Check size={12} /> : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <button
-                      type="button"
-                      className="num-nav-btn"
-                      aria-label="Next box"
-                      onClick={() => selectFieldIndex(activeIdx + 1, undefined, undefined, false)}
-                    >
-                      <ChevronRight size={16} />
-                    </button>
-                  </div>
-                )}
-
-                {/* Calm, Single-Focus Scrollable Question Card */}
+                {/* Unified FormFilla Conversation Frame (Question + Chat + Bottom Numbers + Integrated Ask AI) */}
                 <div className={`question-story-card ${isKeyboardOpen ? 'keyboard-open' : ''}`}>
                   {totalFields === 0 ? (
                     <div style={{ textAlign: 'center', padding: '28px 12px', color: '#64748b' }}>
@@ -2071,7 +2393,14 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                       {/* Celebratory Completion Banner */}
                       {remainingCount === 0 && (
                         <div className="celebrate-banner">
-                          <span>🎉 All {totalFields} boxes filled!</span>
+                          <span>
+                            {electiveUncheckedCheckboxes.length > 0
+                              ? `✅ Required boxes ready! (${electiveUncheckedCheckboxes.length} optional checkbox${electiveUncheckedCheckboxes.length === 1 ? '' : 'es'} unchecked: ${electiveUncheckedCheckboxes
+                                  .slice(0, 2)
+                                  .map((f) => f.label)
+                                  .join(', ')})`
+                              : `🎉 All ${totalFields} boxes filled!`}
+                          </span>
                           <button
                             type="button"
                             className="celebrate-btn"
@@ -2105,7 +2434,9 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                               </div>
                               <div>{guidance.explanation}</div>
                               {currentField.type !== 'radio_group' &&
-                                currentField.type !== 'checkbox_group' && (
+                                currentField.type !== 'checkbox_group' &&
+                                currentField.type !== 'submit' &&
+                                guidance.example && (
                                   <div className="question-inline-example">
                                     e.g. <span>{guidance.example.replace(/^e\.g\.?\s*/i, '')}</span>
                                   </div>
@@ -2116,7 +2447,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
                           {/* Per-Field Mini-Chat + AI Suggestions */}
                           <div className="field-chat-thread">
-                            {activeFieldMessages.length === 0 ? (
+                            {activeFieldMessages.length === 0 && currentField.type !== 'submit' ? (
                               <div className="field-quick-suggest-row">
                                 <button
                                   type="button"
@@ -2151,6 +2482,20 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                 >
                                   <span>Explain this</span>
                                 </button>
+                                <button
+                                  type="button"
+                                  className="field-suggest-pill ask-focus-pill"
+                                  disabled={isAskingAi}
+                                  onClick={() => {
+                                    hapticSnap();
+                                    setAskPulse(true);
+                                    askInputRef.current?.focus();
+                                    window.setTimeout(() => setAskPulse(false), 750);
+                                  }}
+                                >
+                                  <Send size={11} />
+                                  <span>Ask AI</span>
+                                </button>
                               </div>
                             ) : (
                               activeFieldMessages.map((msg) => (
@@ -2166,7 +2511,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                       </div>
                                     )}
                                     {msg.role === 'assistant' ? (
-                                      <MarkdownMessage content={msg.text} />
+                                      <MarkdownMessage content={msg.text} streamKey={msg.id} />
                                     ) : (
                                       <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
                                     )}
@@ -2461,39 +2806,95 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                       )}
                     </>
                   )}
-                </div>
 
-                {/* Dedicated ✨ Ask FormFilla AI Bar */}
-                <form
-                  className={`ask-formfilla-bar ${isAskingAi ? 'is-thinking-aura' : ''}`}
-                  onSubmit={(e) => void handleAskFormFillaSubmit(e)}
-                >
-                  <span className="ask-formfilla-badge">
-                    <Sparkles size={13} />
-                    <span>Ask</span>
-                  </span>
-                  <input
-                    type="text"
-                    value={askText}
-                    disabled={isAskingAi}
-                    onChange={(e) => setAskText(e.target.value)}
-                    placeholder={
-                      isAskingAi
-                        ? 'FormFilla is thinking…'
-                        : currentField
-                          ? `Ask FormFilla about #${activeIdx + 1}…`
-                          : 'Ask FormFilla anything…'
-                    }
-                  />
-                  <button
-                    type="submit"
-                    className="composer-send-btn ask-send-btn"
-                    disabled={!askText.trim() || isAskingAi}
-                    aria-label="Ask FormFilla"
-                  >
-                    <Send size={16} />
-                  </button>
-                </form>
+                  {/* Bottom-Anchored Numbers Strip + Integrated ✨ Ask AI Composer inside the FormFilla Frame */}
+                  <div className="formfilla-bottom-dock">
+                    {totalFields > 0 && (
+                      <div className="number-strip-bar bottom-strip">
+                        <button
+                          type="button"
+                          className="num-nav-btn"
+                          aria-label="Previous box"
+                          onClick={() => selectFieldIndex(activeIdx - 1, undefined, undefined, true)}
+                        >
+                          <ChevronLeft size={15} />
+                        </button>
+
+                        <div ref={bubbleStripRef} className="h-scroll-strip" style={{ flex: 1 }}>
+                          {allFields.map((f, idx) => {
+                            const m = mappingBySelector.get(f.selector);
+                            const isSubmitStep = f.type === 'submit';
+                            const cls =
+                              idx === activeIdx
+                                ? 'active'
+                                : isSubmitStep
+                                  ? 'vault'
+                                  : !m
+                                    ? ''
+                                    : m.is_ai_generated
+                                      ? 'ai'
+                                      : 'vault';
+                            return (
+                              <button
+                                key={f.selector}
+                                ref={(el) => {
+                                  bubbleBtnRefs.current[idx] = el;
+                                }}
+                                type="button"
+                                className={`number-bubble-pill ${cls}`}
+                                onClick={() => selectFieldIndex(idx, undefined, undefined, true)}
+                              >
+                                <span>{isSubmitStep ? `#${idx + 1} Submit` : `#${idx + 1}`}</span>
+                                {!isSubmitStep && m ? <Check size={12} /> : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          className="num-nav-btn"
+                          aria-label="Next box"
+                          onClick={() => selectFieldIndex(activeIdx + 1, undefined, undefined, true)}
+                        >
+                          <ChevronRight size={15} />
+                        </button>
+                      </div>
+                    )}
+
+                    <form
+                      className={`ask-formfilla-bar embedded ${isAskingAi ? 'is-thinking-aura' : ''} ${askPulse ? 'is-focus-pulse' : ''}`}
+                      onSubmit={(e) => void handleAskFormFillaSubmit(e)}
+                    >
+                      <span className="ask-formfilla-badge">
+                        <Sparkles size={13} />
+                        <span>Ask AI</span>
+                      </span>
+                      <input
+                        ref={askInputRef}
+                        type="text"
+                        value={askText}
+                        disabled={isAskingAi}
+                        onChange={(e) => setAskText(e.target.value)}
+                        placeholder={
+                          isAskingAi
+                            ? 'FormFilla is thinking…'
+                            : currentField
+                              ? `Ask AI anything about #${activeIdx + 1} (${currentField.label})…`
+                              : 'Ask FormFilla anything…'
+                        }
+                      />
+                      <button
+                        type="submit"
+                        className="composer-send-btn ask-send-btn"
+                        disabled={!askText.trim() || isAskingAi}
+                        aria-label="Ask FormFilla"
+                      >
+                        <Send size={16} />
+                      </button>
+                    </form>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

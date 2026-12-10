@@ -60,7 +60,7 @@ export function runLayer1Matcher(fields: ScrapedField[], vault: VaultEntry[]): L
   const unmatched: ScrapedField[] = [];
 
   for (const field of fields) {
-    if (field.type === 'file' || field.type === 'hidden') {
+    if (field.type === 'file' || field.type === 'hidden' || field.type === 'submit') {
       continue;
     }
 
