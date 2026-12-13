@@ -2,7 +2,6 @@ name = "rapidfill"
 compatibility_date = "2026-01-01"
 pages_build_output_dir = "dist"
 
-# Bind your Cloudflare KV namespace ID after creation (wrangler kv namespace create VAULT_SYNC_KV)
-# [[kv_namespaces]]
-# binding = "VAULT_SYNC_KV"
-# id = ""
+[[kv_namespaces]]
+binding = "VAULT_SYNC_KV"
+id = "af298c3b9bdb42a3aa208e7e77b0acab"
