@@ -1,4 +1,4 @@
-const CONTEXT_MENU_ID = 'formbuddy-apply-link';
+const CONTEXT_MENU_ID = 'rapidfill-apply-link';
 
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -6,7 +6,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: CONTEXT_MENU_ID,
-      title: 'Apply with FormBuddy 🦉',
+      title: 'Apply with RapidFill 🦉',
       contexts: ['link'],
     });
   });

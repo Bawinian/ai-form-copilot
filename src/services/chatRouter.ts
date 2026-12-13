@@ -144,7 +144,7 @@ export function normalizeProposedAction(raw?: Partial<ProposedAction> | null): P
     return {
       type: 'open_secure_mode',
       labels,
-      label: raw.label || 'Open Secure Input Mode',
+      label: raw.label || 'Open Ultra-Secure Mode',
     };
   }
 

@@ -43,9 +43,11 @@ import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFee
 import {
   formatValueForField,
   getFieldGuidance,
+  getRelevantVaultSuggestions,
   isStrictTemporalValid,
   isTemporalFieldType,
   resolveOptionValue,
+  shouldRememberFieldByDefault,
 } from '../services/fieldHelpers';
 import { fetchExternalFormHtml } from '../services/formFetcher';
 import { runLayer1Matcher } from '../services/layer1Matcher';
@@ -65,6 +67,7 @@ import type {
 import { DemoPortal } from './DemoPortal';
 import { FormFillaMascot, type MascotMood } from './FormFillaMascot';
 import { MarkdownMessage } from './MarkdownMessage';
+import { VaultSuggestionStrip } from './VaultSuggestionStrip';
 
 export interface WorkspaceFormSnapshot {
   hasAttemptedFill: boolean;
@@ -106,6 +109,7 @@ interface SubjectCardWorkspaceProps {
     category?: VaultEntry['category']
   ) => SafeVaultSaveResult;
   onResolveVaultConflict: (existingKey: string, datedKey: string, newValue: string) => void;
+  onDeleteFromMyInfo?: (entry: VaultEntry) => void;
   onOpenMyInfo: () => void;
   onProgressChange: (filledCount: number, totalCount: number) => void;
   onSnapshotChange: (snapshot: WorkspaceFormSnapshot) => void;
@@ -168,6 +172,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   onFormValuesChange,
   onSaveToMyInfo,
   onResolveVaultConflict,
+  onDeleteFromMyInfo,
   onOpenMyInfo,
   onProgressChange,
   onSnapshotChange,
@@ -226,14 +231,20 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const [activeIdx, setActiveIdx] = useState<number>(0);
   useEffect(() => {
     setTemporalDraft(null);
-  }, [activeIdx, threadId]);
+    const f = allFieldsRef.current[activeIdx];
+    setSaveToMyInfo(shouldRememberFieldByDefault(f));
+  }, [activeIdx, threadId, allFields.length]);
   const [focusedSelector, setFocusedSelector] = useState<string | null>(null);
   const [fieldChats, setFieldChats] = useState<Record<string, FieldChatMessage[]>>({});
 
   const [askText, setAskText] = useState('');
   const [askPulse, setAskPulse] = useState(false);
-  const [saveToMyInfo, setSaveToMyInfo] = useState(true);
+  const [detectedApplyUrl, setDetectedApplyUrl] = useState<{ label: string; href: string } | null>(
+    null
+  );
+  const [saveToMyInfo, setSaveToMyInfo] = useState(false);
   const [showMoreTools, setShowMoreTools] = useState(false);
+  const [stripFilter, setStripFilter] = useState<'all' | 'empty'>('all');
 
   const askInputRef = useRef<HTMLInputElement | null>(null);
   const laserRef = useRef<FormLaserPointer | null>(null);
@@ -341,6 +352,30 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     }
     return formRef.current;
   }, [isLiveUrl]);
+
+  // Hide red laser immediately when leaving Form (Chat or Mobile FormFilla) and re-sync on resize
+  useEffect(() => {
+    const syncLaserVisibility = () => {
+      const isDesktopSplit = window.innerWidth >= 960;
+      const formVisible = Boolean(isActive) && (isDesktopSplit || activePane === 'form');
+      if (!formVisible) {
+        laserRef.current?.hide();
+        return;
+      }
+      if (laserRef.current?.isAlive()) {
+        const root = getFormRoot();
+        const sel = allFieldsRef.current[activeIdxRef.current]?.selector;
+        const targetEl = root && sel ? root.querySelector<HTMLElement>(sel) : null;
+        if (targetEl) {
+          void laserRef.current.restOnElement(targetEl, { scroll: false });
+        }
+      }
+    };
+
+    syncLaserVisibility();
+    window.addEventListener('resize', syncLaserVisibility);
+    return () => window.removeEventListener('resize', syncLaserVisibility);
+  }, [isActive, activePane, getFormRoot]);
 
   const refreshBadges = useCallback(
     (
@@ -577,6 +612,33 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
       const scraped = scrapeFormFields(root);
       setAllFields(scraped);
 
+      if (scraped.length === 0 && isLiveUrl) {
+        const anchors = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]'));
+        const applyLink = anchors.find((a) => {
+          const txt = (a.textContent || '').trim();
+          const href = a.getAttribute('href') || '';
+          if (!href || href.startsWith('#') || href.startsWith('javascript:')) return false;
+          return /\b(apply(\s+now)?|application(\s+form)?|register(\s+now)?|start\s+application|submit\s+application)\b/i.test(
+            txt
+          );
+        });
+        if (applyLink) {
+          try {
+            const resolved = new URL(applyLink.getAttribute('href') || '', url).href;
+            setDetectedApplyUrl({
+              label: (applyLink.textContent || 'Apply Now').trim().slice(0, 32),
+              href: resolved,
+            });
+          } catch {
+            setDetectedApplyUrl(null);
+          }
+        } else {
+          setDetectedApplyUrl(null);
+        }
+      } else {
+        setDetectedApplyUrl(null);
+      }
+
       const restored: HydratedFieldMapping[] = [];
       isApplyingRef.current = true;
       try {
@@ -725,8 +787,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         try {
           for (let i = 0; i < hydrated1.length; i += 1) {
             const item = hydrated1[i];
-            if (!existingMap.has(item.selector)) newlyFilledSelectors.push(item.selector);
-            existingMap.set(item.selector, item);
 
             if (!skipFillAnimRef.current) {
               const boxNum = (orderBySelector.get(item.selector) ?? i) + 1;
@@ -743,15 +803,20 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
               laser.hide();
             }
 
+            let didApply = 0;
             isApplyingRef.current = true;
             try {
-              applyHydratedMappings(root, [item], scraped);
+              didApply = applyHydratedMappings(root, [item], scraped);
             } finally {
               isApplyingRef.current = false;
             }
 
-            if (!skipFillAnimRef.current) {
-              setAppliedMappings(Array.from(existingMap.values()));
+            if (didApply > 0) {
+              if (!existingMap.has(item.selector)) newlyFilledSelectors.push(item.selector);
+              existingMap.set(item.selector, item);
+              if (!skipFillAnimRef.current) {
+                setAppliedMappings(Array.from(existingMap.values()));
+              }
             }
           }
         } finally {
@@ -790,8 +855,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             try {
               for (let i = 0; i < sorted2.length; i += 1) {
                 const m = sorted2[i];
-                if (!existingMap.has(m.selector)) newlyFilledSelectors.push(m.selector);
-                existingMap.set(m.selector, m);
 
                 if (laser2 && !skipFillAnimRef.current) {
                   const boxNum = (orderBySelector.get(m.selector) ?? i) + 1;
@@ -808,15 +871,20 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                   laser2?.hide();
                 }
 
+                let didApply = 0;
                 isApplyingRef.current = true;
                 try {
-                  applyHydratedMappings(root, [m], scraped);
+                  didApply = applyHydratedMappings(root, [m], scraped);
                 } finally {
                   isApplyingRef.current = false;
                 }
 
-                if (!skipFillAnimRef.current) {
-                  setAppliedMappings(Array.from(existingMap.values()));
+                if (didApply > 0) {
+                  if (!existingMap.has(m.selector)) newlyFilledSelectors.push(m.selector);
+                  existingMap.set(m.selector, m);
+                  if (!skipFillAnimRef.current) {
+                    setAppliedMappings(Array.from(existingMap.values()));
+                  }
                 }
               }
             } finally {
@@ -1878,15 +1946,15 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         )}
         <button
           type="button"
-          className="mirrored-check-btn"
-          aria-label="Confirm and go to next box"
-          title="Confirm & Next box"
+          className="mirrored-confirm-btn"
+          aria-label="Confirm and go to next empty box"
+          title="Confirm & Next empty box"
           onClick={() => {
             hapticSnap();
-            selectFieldIndex(activeIdx + 1, undefined, undefined, true);
+            jumpToNextEmpty();
           }}
         >
-          <Check size={14} />
+          <Check size={17} strokeWidth={2.8} />
         </button>
       </div>
     );
@@ -2145,11 +2213,36 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
               >
                 {isLiveUrl && url ? (
                   loadError ? (
-                    <div style={{ padding: 24, color: '#475569', fontSize: '0.9rem' }}>
-                      <strong style={{ color: '#0f172a', display: 'block', marginBottom: 6 }}>
-                        Couldn&apos;t open this form
-                      </strong>
-                      <span>{loadError}</span>
+                    <div className="portal-fallback-card">
+                      <FormFillaMascot size={62} mood="reassuring" />
+                      <strong>This scholarship portal blocks in-app previews</strong>
+                      <p>
+                        Government &amp; corporate portals (like banking, university, or national
+                        scholarship sites) often block embedded previews for security. Open it
+                        directly in your browser with the <strong>FormBuddy Extension</strong>, or
+                        copy your saved details from <strong>My Info</strong> in 1 tap.
+                      </p>
+                      <div className="portal-fallback-actions">
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="laser-fill-primary-btn"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          <span>Open in Browser Tab</span>
+                          <ArrowRight size={15} />
+                        </a>
+                        <button
+                          type="button"
+                          className="fill-in-chat-secondary-btn"
+                          onClick={onOpenMyInfo}
+                        >
+                          <BookUser size={15} />
+                          <span>Open My Info (Copy)</span>
+                        </button>
+                      </div>
+                      <span className="portal-fallback-detail">Details: {loadError}</span>
                     </div>
                   ) : proxyHtml ? (
                     <div
@@ -2159,8 +2252,26 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                         flex: 1,
                         position: 'relative',
                         overflow: pageZoom < 1 ? 'auto' : 'hidden',
+                        display: 'flex',
+                        flexDirection: 'column',
                       }}
                     >
+                      {detectedApplyUrl && (
+                        <div className="apply-link-banner">
+                          <span>
+                            Landing page detected (0 form boxes) — found{' '}
+                            <strong>“{detectedApplyUrl.label}”</strong>
+                          </span>
+                          <a
+                            href={detectedApplyUrl.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="apply-link-btn"
+                          >
+                            Open Apply Page →
+                          </a>
+                        </div>
+                      )}
                       <iframe
                         ref={iframeRef}
                         title={domain}
@@ -2170,6 +2281,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                         style={{
                           width: `${100 / pageZoom}%`,
                           height: `${100 / pageZoom}%`,
+                          flex: 1,
                           transform: pageZoom < 1 ? `scale(${pageZoom})` : undefined,
                           transformOrigin: 'top left',
                           border: 'none',
@@ -2442,16 +2554,38 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                   </div>
                                 )}
                               <div className="mirrored-field-box">{renderMirroredControl()}</div>
+                              {currentField.type !== 'submit' && (
+                                <label
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    marginTop: 7,
+                                    fontSize: '0.73rem',
+                                    fontWeight: 600,
+                                    color: '#475569',
+                                    cursor: 'pointer',
+                                    userSelect: 'none',
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={saveToMyInfo}
+                                    onChange={(e) => setSaveToMyInfo(e.target.checked)}
+                                  />
+                                  <span>Remember this detail</span>
+                                </label>
+                              )}
                             </div>
                           </div>
 
-                          {/* Per-Field Mini-Chat + AI Suggestions */}
-                          <div className="field-chat-thread">
-                            {activeFieldMessages.length === 0 && currentField.type !== 'submit' ? (
-                              <div className="field-quick-suggest-row">
+                          {/* Persistent Compact Action Chips + Viewable Vault Key Suggestion Chips */}
+                          {currentField.type !== 'submit' && (
+                            <div className="compact-chip-bar">
+                              <div className="compact-chip-row">
                                 <button
                                   type="button"
-                                  className="field-suggest-pill"
+                                  className="compact-chip primary"
                                   disabled={isAskingAi}
                                   onClick={() =>
                                     void sendFieldChat(
@@ -2463,28 +2597,28 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                     )
                                   }
                                 >
-                                  <Sparkles size={12} />
+                                  <Sparkles size={11} />
                                   <span>
                                     {currentField.type === 'radio_group' ||
                                     currentField.type === 'checkbox_group' ||
                                     currentField.tagName === 'select'
-                                      ? 'Suggest best answer'
+                                      ? 'Suggest best'
                                       : 'AI suggest'}
                                   </span>
                                 </button>
                                 <button
                                   type="button"
-                                  className="field-suggest-pill muted"
+                                  className="compact-chip"
                                   disabled={isAskingAi}
                                   onClick={() =>
                                     void sendFieldChat('Explain what this box is asking for simply')
                                   }
                                 >
-                                  <span>Explain this</span>
+                                  <span>Explain</span>
                                 </button>
                                 <button
                                   type="button"
-                                  className="field-suggest-pill ask-focus-pill"
+                                  className="compact-chip ask"
                                   disabled={isAskingAi}
                                   onClick={() => {
                                     hapticSnap();
@@ -2493,12 +2627,24 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                     window.setTimeout(() => setAskPulse(false), 750);
                                   }}
                                 >
-                                  <Send size={11} />
+                                  <Send size={10} />
                                   <span>Ask AI</span>
                                 </button>
                               </div>
-                            ) : (
-                              activeFieldMessages.map((msg) => (
+
+                              <VaultSuggestionStrip
+                                suggestions={getRelevantVaultSuggestions(currentField, vault, 6)}
+                                onPickValue={(entry) =>
+                                  applyValueToActiveField(entry.value, false, false, false)
+                                }
+                                onDeleteFromMemory={onDeleteFromMyInfo}
+                              />
+                            </div>
+                          )}
+
+                          {/* Internally Scrollable Per-Field Mini-Chat */}
+                          <div className="field-chat-thread">
+                            {activeFieldMessages.map((msg) => (
                                 <div
                                   key={msg.id}
                                   className={`field-chat-msg ${msg.role}`}
@@ -2637,8 +2783,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                     )}
                                   </div>
                                 </div>
-                              ))
-                            )}
+                              ))}
 
                             {isAskingAi && (
                               <div className="field-chat-msg assistant">
@@ -2807,10 +2952,27 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                     </>
                   )}
 
-                  {/* Bottom-Anchored Numbers Strip + Integrated ✨ Ask AI Composer inside the FormFilla Frame */}
+                  {/* Bottom-Anchored Numbers Strip (with All / Left filter) + Integrated ✨ Ask AI Composer */}
                   <div className="formfilla-bottom-dock">
                     {totalFields > 0 && (
                       <div className="number-strip-bar bottom-strip">
+                        <div className="strip-filter-toggle" role="tablist" aria-label="Filter boxes">
+                          <button
+                            type="button"
+                            className={`strip-filter-btn ${stripFilter === 'all' ? 'active' : ''}`}
+                            onClick={() => setStripFilter('all')}
+                          >
+                            All
+                          </button>
+                          <button
+                            type="button"
+                            className={`strip-filter-btn ${remainingCount > 0 ? 'has-left' : ''} ${stripFilter === 'empty' ? 'active' : ''}`}
+                            onClick={() => setStripFilter('empty')}
+                          >
+                            Left ({remainingCount})
+                          </button>
+                        </div>
+
                         <button
                           type="button"
                           className="num-nav-btn"
@@ -2824,6 +2986,13 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                           {allFields.map((f, idx) => {
                             const m = mappingBySelector.get(f.selector);
                             const isSubmitStep = f.type === 'submit';
+                            if (
+                              stripFilter === 'empty' &&
+                              (Boolean(m) || isSubmitStep) &&
+                              idx !== activeIdx
+                            ) {
+                              return null;
+                            }
                             const cls =
                               idx === activeIdx
                                 ? 'active'
@@ -2854,8 +3023,8 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                         <button
                           type="button"
                           className="num-nav-btn"
-                          aria-label="Next box"
-                          onClick={() => selectFieldIndex(activeIdx + 1, undefined, undefined, true)}
+                          aria-label="Next empty box"
+                          onClick={jumpToNextEmpty}
                         >
                           <ChevronRight size={15} />
                         </button>

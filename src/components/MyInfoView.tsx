@@ -3,19 +3,29 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Copy,
   Download,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   MessageCirclePlus,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFeel';
+import {
+  deleteEncryptedCloudSync,
+  generateSyncCode,
+  loadSavedSyncCode,
+  pullEncryptedCloudSync,
+  pushEncryptedCloudSync,
+} from '../services/cloudSync';
 import {
   decryptVaultFromPayload,
   downloadEncryptedVaultFile,
@@ -28,6 +38,12 @@ interface MyInfoViewProps {
   onUpsert: (entry: VaultEntry) => void;
   onDelete: (key: string) => void;
   onAddByChatting: () => void;
+  onSyncImported?: () => void;
+  onNotifyMemory?: (
+    kind: 'saved' | 'edited' | 'deleted',
+    message: string,
+    undoEntry?: VaultEntry
+  ) => void;
 }
 
 const SECTIONS: Array<{ id: VaultEntry['category']; title: string }> = [
@@ -35,7 +51,7 @@ const SECTIONS: Array<{ id: VaultEntry['category']; title: string }> = [
   { id: 'academic', title: 'School' },
   { id: 'professional', title: 'My Stories & Links' },
   { id: 'custom', title: 'Saved Along the Way' },
-  { id: 'secure', title: '🔒 Secured Inputs (On-Device Only)' },
+  { id: 'secure', title: '🔒 Ultra-Secure Inputs (Masked & On-Device)' },
 ];
 
 export const MyInfoView: React.FC<MyInfoViewProps> = ({
@@ -43,22 +59,85 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
   onUpsert,
   onDelete,
   onAddByChatting,
+  onSyncImported,
+  onNotifyMemory,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [newLabel, setNewLabel] = useState('');
   const [newValue, setNewValue] = useState('');
   const [newCategory, setNewCategory] = useState<VaultEntry['category']>('personal');
+  const [quickAddSection, setQuickAddSection] = useState<VaultEntry['category'] | null>(null);
+  const [quickLabel, setQuickLabel] = useState('');
+  const [quickValue, setQuickValue] = useState('');
+  const [justAddedKey, setJustAddedKey] = useState<string | null>(null);
+  const editedBeforeFocusRef = useRef<Record<string, string>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [undoEntry, setUndoEntry] = useState<VaultEntry | null>(null);
   const [showSync, setShowSync] = useState(false);
+  const [syncCode, setSyncCode] = useState(() => loadSavedSyncCode());
   const [syncPin, setSyncPin] = useState('');
+  const [isSyncBusy, setIsSyncBusy] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [showFileTransfer, setShowFileTransfer] = useState(false);
 
   const confirmTimerRef = useRef<number | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const handleCloudPush = async () => {
+    setIsSyncBusy(true);
+    setSyncStatus(null);
+    try {
+      const activeCode = syncCode.trim() || generateSyncCode();
+      if (!syncCode.trim()) setSyncCode(activeCode);
+      const res = await pushEncryptedCloudSync(activeCode, syncPin);
+      hapticSuccess();
+      setSyncStatus(
+        `☁️ Encrypted & saved ${res.profileCount} profile${res.profileCount === 1 ? '' : 's'}! Enter code ${activeCode} + your PIN on any other PC, phone, or Extension.`
+      );
+      onNotifyMemory?.('saved', 'Encrypted cloud backup saved');
+    } catch (err) {
+      setSyncStatus(err instanceof Error ? err.message : 'Cloud backup failed.');
+    } finally {
+      setIsSyncBusy(false);
+    }
+  };
+
+  const handleCloudPull = async () => {
+    setIsSyncBusy(true);
+    setSyncStatus(null);
+    try {
+      const res = await pullEncryptedCloudSync(syncCode, syncPin);
+      hapticSuccess();
+      onSyncImported?.();
+      setSyncStatus(
+        `✅ Unlocked & synced ${res.importedEntriesCount} saved items across ${res.profileCount} profile${res.profileCount === 1 ? '' : 's'}!`
+      );
+      onNotifyMemory?.('saved', `Synced ${res.importedEntriesCount} items from cloud`);
+    } catch (err) {
+      setSyncStatus(err instanceof Error ? err.message : 'Could not unlock cloud backup.');
+    } finally {
+      setIsSyncBusy(false);
+    }
+  };
+
+  const handleCloudDelete = async () => {
+    setIsSyncBusy(true);
+    setSyncStatus(null);
+    try {
+      await deleteEncryptedCloudSync(syncCode);
+      hapticWarning();
+      setSyncStatus('🗑️ Permanently deleted your encrypted cloud backup.');
+      onNotifyMemory?.('deleted', 'Cloud backup deleted');
+    } catch (err) {
+      setSyncStatus(err instanceof Error ? err.message : 'Could not delete cloud backup.');
+    } finally {
+      setIsSyncBusy(false);
+    }
+  };
 
   const handleExportSync = async () => {
     try {
@@ -148,11 +227,15 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
     setConfirmDeleteKey(null);
     hapticWarning();
     onDelete(entry.key);
-    setUndoEntry(entry);
-    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-    undoTimerRef.current = window.setTimeout(() => {
-      setUndoEntry((prev) => (prev?.key === entry.key ? null : prev));
-    }, 5500);
+    if (onNotifyMemory) {
+      onNotifyMemory('deleted', `Removed "${entry.label}" from My Info`, entry);
+    } else {
+      setUndoEntry(entry);
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = window.setTimeout(() => {
+        setUndoEntry((prev) => (prev?.key === entry.key ? null : prev));
+      }, 5500);
+    }
   };
 
   const handleUndoDelete = () => {
@@ -174,20 +257,56 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
       .replace(/[^A-Z0-9]+/g, '_')
       .replace(/^_|_$/g, '');
 
+    const finalKey = key || `CUSTOM_${Date.now()}`;
     hapticSuccess();
     onUpsert({
-      key: key || `CUSTOM_${Date.now()}`,
+      key: finalKey,
       label,
       value,
       category: newCategory,
     });
+    setJustAddedKey(finalKey);
+    window.setTimeout(() => setJustAddedKey((k) => (k === finalKey ? null : k)), 1500);
+    onNotifyMemory?.('saved', `Saved "${label}" to My Info`);
     setNewLabel('');
     setNewValue('');
     setShowAddForm(false);
   };
 
+  const handleSectionQuickAdd = (category: VaultEntry['category'], e: React.FormEvent) => {
+    e.preventDefault();
+    const label = quickLabel.trim();
+    const value = quickValue.trim();
+    if (!label || !value) return;
+
+    const key = label
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+
+    const finalKey = key || `CUSTOM_${Date.now()}`;
+    hapticSuccess();
+    onUpsert({
+      key: finalKey,
+      label,
+      value,
+      category,
+    });
+    setJustAddedKey(finalKey);
+    window.setTimeout(() => setJustAddedKey((k) => (k === finalKey ? null : k)), 1500);
+    onNotifyMemory?.('saved', `Saved "${label}" to My Info`);
+    setQuickLabel('');
+    setQuickValue('');
+  };
+
+  const handleOpenFabAdd = () => {
+    hapticSnap();
+    setShowAddForm(true);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
-    <div className="page-scroll screen-enter">
+    <div ref={scrollContainerRef} className="page-scroll screen-enter my-info-page">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <h1 className="page-title" style={{ margin: 0 }}>My Info</h1>
         <button
@@ -274,18 +393,72 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
       {SECTIONS.map((section) => {
         const items = entries.filter((e) => e.category === section.id);
         const isSecureSection = section.id === 'secure';
-        if (items.length === 0 && !isSecureSection) return null;
+        const isQuickAddingHere = quickAddSection === section.id;
 
         return (
           <section
             key={section.id}
             className={`info-section-card ${isSecureSection ? 'is-secure-section' : ''}`}
           >
-            <h3>{section.title}</h3>
-            {items.length === 0 && isSecureSection && (
-              <p style={{ margin: 0, fontSize: '0.8rem', color: '#64748b', lineHeight: 1.45 }}>
-                No secured items yet — use <strong>🔒</strong> in chat or <strong>+ Add</strong>{' '}
-                above to keep sensitive details masked on-device.
+            <div className="info-section-head">
+              <h3>
+                {section.title}
+                {items.length > 0 && <span className="info-section-count">{items.length}</span>}
+              </h3>
+              <button
+                type="button"
+                className={`section-quick-add-btn ${isQuickAddingHere ? 'active' : ''}`}
+                aria-label={`Quick add to ${section.title}`}
+                title={`Quick add key-value to ${section.title}`}
+                onClick={() => {
+                  hapticSnap();
+                  setQuickAddSection((cur) => (cur === section.id ? null : section.id));
+                  setQuickLabel('');
+                  setQuickValue('');
+                }}
+              >
+                {isQuickAddingHere ? <X size={14} /> : <Plus size={14} />}
+              </button>
+            </div>
+
+            {isQuickAddingHere && (
+              <form
+                className="section-inline-add-form"
+                onSubmit={(e) => handleSectionQuickAdd(section.id, e)}
+              >
+                <input
+                  type="text"
+                  className="section-inline-input key"
+                  placeholder={isSecureSection ? 'e.g. Passport No' : 'Key (e.g. City)'}
+                  value={quickLabel}
+                  onChange={(e) => setQuickLabel(e.target.value)}
+                  autoFocus
+                />
+                <input
+                  type={isSecureSection ? 'password' : 'text'}
+                  className="section-inline-input val"
+                  placeholder={isSecureSection ? 'Private value…' : 'Value…'}
+                  value={quickValue}
+                  onChange={(e) => setQuickValue(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="mirrored-confirm-btn"
+                  style={{ width: 34, height: 34, borderRadius: 10 }}
+                  disabled={!quickLabel.trim() || !quickValue.trim()}
+                  aria-label="Save pair"
+                  title="Save key-value pair"
+                >
+                  <Check size={16} strokeWidth={2.8} />
+                </button>
+              </form>
+            )}
+
+            {items.length === 0 && !isQuickAddingHere && (
+              <p style={{ margin: 0, fontSize: '0.78rem', color: '#94a3b8', lineHeight: 1.4 }}>
+                {isSecureSection
+                  ? 'No ultra-secure items yet — tap + above to mask extra-sensitive details on-device.'
+                  : 'Empty — tap + above to quickly add a key-value pair.'}
               </p>
             )}
             {items.map((entry) => {
@@ -293,7 +466,10 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
               const isConfirming = confirmDeleteKey === entry.key;
               const isMasked = isSecureSection && !revealedKeys[entry.key];
               return (
-                <div key={entry.key} className="info-row">
+                <div
+                  key={entry.key}
+                  className={`info-row ${justAddedKey === entry.key ? 'just-added' : ''}`}
+                >
                   <div className="info-row-head">
                     <span className="info-row-label">{entry.label}</span>
                     <div className="info-row-actions">
@@ -364,7 +540,16 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
                     type={isMasked ? 'password' : 'text'}
                     className="info-inline-input"
                     value={entry.value}
+                    onFocus={() => {
+                      editedBeforeFocusRef.current[entry.key] = entry.value;
+                    }}
                     onChange={(e) => onUpsert({ ...entry, value: e.target.value })}
+                    onBlur={(e) => {
+                      const prevVal = editedBeforeFocusRef.current[entry.key];
+                      if (prevVal !== undefined && prevVal.trim() !== e.target.value.trim()) {
+                        onNotifyMemory?.('edited', `Updated "${entry.label}" in My Info`);
+                      }
+                    }}
                   />
                 </div>
               );
@@ -378,68 +563,173 @@ export const MyInfoView: React.FC<MyInfoViewProps> = ({
         <span>Add info by chatting</span>
       </button>
 
-      {/* Progressive Disclosure: Zero-Cloud Encrypted Sync with Chrome Extension / Phone */}
+      {/* Zero-Knowledge Encrypted Cloud Sync (Sync Code + Master PIN) */}
       <button
         type="button"
         className="duo-disclosure-btn"
         onClick={() => setShowSync((v) => !v)}
       >
-        <span>Sync with Chrome Extension / Phone</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+          <Cloud size={15} color="#4f46e5" />
+          <span>Sync Across Devices (Encrypted Cloud)</span>
+        </span>
         {showSync ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
       </button>
 
       {showSync && (
-        <section className="info-section-card">
-          <h3>Encrypted Transfer (.formbuddy)</h3>
-          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--muted)', lineHeight: 1.45 }}>
-            Move your saved info between your phone and browser extension with zero cloud accounts.
+        <section className="info-section-card sync-cloud-card">
+          <h3>🔒 Zero-Knowledge Cloud Sync</h3>
+          <p style={{ margin: 0, fontSize: '0.79rem', color: 'var(--muted)', lineHeight: 1.45 }}>
+            Your browser encrypts ALL profiles with <strong>AES-256-GCM</strong> using your Master
+            PIN <em>before</em> uploading. Nobody — not even RapidFill — can read your data without
+            your PIN.
           </p>
+
           <div className="field-group">
-            <label htmlFor="sync-pin">4+ digit PIN (used to lock/unlock file)</label>
+            <label htmlFor="cloud-sync-code">Private Sync Code</label>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                id="cloud-sync-code"
+                type="text"
+                placeholder="RF-XXXX-XXXX-XXXX"
+                value={syncCode}
+                onChange={(e) => setSyncCode(e.target.value.toUpperCase())}
+                style={{ flex: 1, fontFamily: 'monospace', fontWeight: 700, letterSpacing: '0.03em' }}
+              />
+              <button
+                type="button"
+                className="ic-secondary-btn"
+                style={{ padding: '6px 9px', fontSize: '0.73rem' }}
+                title="Generate new private Sync Code"
+                onClick={() => {
+                  hapticSnap();
+                  setSyncCode(generateSyncCode());
+                }}
+              >
+                <RefreshCw size={12} />
+                <span>New</span>
+              </button>
+              {syncCode.trim() && (
+                <button
+                  type="button"
+                  className="ic-secondary-btn"
+                  style={{ padding: '6px 9px', fontSize: '0.73rem' }}
+                  title="Copy Sync Code"
+                  onClick={() => void handleCopyValue('__SYNC_CODE__', syncCode.trim())}
+                >
+                  {copiedKey === '__SYNC_CODE__' ? <Check size={12} color="#059669" /> : <Copy size={12} />}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="field-group">
+            <label htmlFor="sync-pin">Master PIN / Passphrase (4+ chars — never leaves device)</label>
             <input
               id="sync-pin"
               type="password"
-              placeholder="e.g. 2468"
+              placeholder="Choose or enter your secret PIN…"
               value={syncPin}
               onChange={(e) => setSyncPin(e.target.value)}
             />
           </div>
-          <input
-            ref={importFileRef}
-            type="file"
-            accept=".formbuddy,.json"
-            style={{ display: 'none' }}
-            onChange={(e) => void handleImportSyncFile(e)}
-          />
+
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
               className="duo-primary-btn"
-              style={{ flex: 1, padding: '10px 12px', fontSize: '0.84rem' }}
-              disabled={syncPin.trim().length < 4}
-              onClick={() => void handleExportSync()}
+              style={{ flex: 1, padding: '10px 12px', fontSize: '0.8rem' }}
+              disabled={isSyncBusy || syncPin.trim().length < 4}
+              onClick={() => void handleCloudPush()}
             >
-              <Download size={15} />
-              <span>Export File</span>
+              <Upload size={14} />
+              <span>{isSyncBusy ? 'Encrypting…' : 'Save to Cloud'}</span>
             </button>
             <button
               type="button"
               className="duo-disclosure-btn"
-              style={{ flex: 1, justifyContent: 'center', gap: 6, padding: '10px 12px' }}
-              disabled={syncPin.trim().length < 4}
-              onClick={() => importFileRef.current?.click()}
+              style={{ flex: 1, justifyContent: 'center', gap: 6, padding: '10px 12px', fontSize: '0.8rem' }}
+              disabled={isSyncBusy || !syncCode.trim() || syncPin.trim().length < 4}
+              onClick={() => void handleCloudPull()}
             >
-              <Upload size={15} />
-              <span>Import File</span>
+              <Download size={14} />
+              <span>Pull &amp; Unlock</span>
             </button>
           </div>
+
+          {syncCode.trim() && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="ic-skip-btn"
+                style={{ fontSize: '0.72rem' }}
+                onClick={() => setShowFileTransfer((v) => !v)}
+              >
+                <KeyRound size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                {showFileTransfer ? 'Hide offline file export' : 'Offline .rapidfill file export'}
+              </button>
+              <button
+                type="button"
+                className="ic-skip-btn"
+                style={{ fontSize: '0.72rem', color: '#dc2626' }}
+                disabled={isSyncBusy}
+                onClick={() => void handleCloudDelete()}
+              >
+                Delete Cloud Backup
+              </button>
+            </div>
+          )}
+
+          {showFileTransfer && (
+            <div style={{ display: 'flex', gap: 8, paddingTop: 6, borderTop: '1px dashed #e2e8f0' }}>
+              <input
+                ref={importFileRef}
+                type="file"
+                accept=".rapidfill,.formbuddy,.json"
+                style={{ display: 'none' }}
+                onChange={(e) => void handleImportSyncFile(e)}
+              />
+              <button
+                type="button"
+                className="ic-secondary-btn"
+                style={{ flex: 1, justifyContent: 'center', fontSize: '0.75rem' }}
+                disabled={syncPin.trim().length < 4}
+                onClick={() => void handleExportSync()}
+              >
+                <Download size={13} />
+                <span>Export File</span>
+              </button>
+              <button
+                type="button"
+                className="ic-secondary-btn"
+                style={{ flex: 1, justifyContent: 'center', fontSize: '0.75rem' }}
+                disabled={syncPin.trim().length < 4}
+                onClick={() => importFileRef.current?.click()}
+              >
+                <Upload size={13} />
+                <span>Import File</span>
+              </button>
+            </div>
+          )}
+
           {syncStatus && (
-            <p style={{ margin: 0, fontSize: '0.78rem', fontWeight: 600, color: '#4f46e5' }}>
+            <p style={{ margin: 0, fontSize: '0.76rem', fontWeight: 700, color: '#4338ca', lineHeight: 1.4 }}>
               {syncStatus}
             </p>
           )}
         </section>
       )}
+
+      {/* Floating Quick-Add + FAB */}
+      <button
+        type="button"
+        className="my-info-fab"
+        aria-label="Add new detail"
+        title="Add new key-value detail"
+        onClick={handleOpenFabAdd}
+      >
+        <Plus size={22} strokeWidth={2.6} />
+      </button>
 
       {/* Material 3 Undo Snackbar */}
       {undoEntry && (

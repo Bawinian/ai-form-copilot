@@ -1,6 +1,9 @@
 /* Minimal Chrome MV3 type definitions for FormBuddy extension */
 declare namespace chrome {
   namespace runtime {
+    interface MessageSender {
+      tab?: { id?: number; windowId?: number };
+    }
     const lastError: { message?: string } | undefined;
     function getURL(path: string): string;
     function sendMessage(message: unknown, callback?: (response: unknown) => void): void;
@@ -11,11 +14,22 @@ declare namespace chrome {
       addListener(
         callback: (
           message: any,
-          sender: { tab?: { id?: number; windowId?: number } },
+          sender: MessageSender,
+          sendResponse: (response?: unknown) => void
+        ) => boolean | void
+      ): void;
+      removeListener(
+        callback: (
+          message: any,
+          sender: MessageSender,
           sendResponse: (response?: unknown) => void
         ) => boolean | void
       ): void;
     };
+  }
+
+  namespace windows {
+    function update(windowId: number, updateInfo: { focused?: boolean }): Promise<unknown>;
   }
 
   namespace tabs {
@@ -27,7 +41,32 @@ declare namespace chrome {
     }
     function query(queryInfo: { active?: boolean; currentWindow?: boolean }): Promise<Tab[]>;
     function create(createProperties: { url: string }): Promise<Tab>;
+    function update(tabId: number, updateProperties: { active?: boolean; url?: string }): Promise<Tab>;
+    function remove(tabIds: number | number[]): Promise<void>;
     function sendMessage(tabId: number, message: unknown): Promise<any>;
+    const onActivated: {
+      addListener(callback: (activeInfo: { tabId: number; windowId: number }) => void): void;
+      removeListener(callback: (activeInfo: { tabId: number; windowId: number }) => void): void;
+    };
+    const onUpdated: {
+      addListener(
+        callback: (tabId: number, changeInfo: { status?: string; url?: string }, tab: Tab) => void
+      ): void;
+      removeListener(
+        callback: (tabId: number, changeInfo: { status?: string; url?: string }, tab: Tab) => void
+      ): void;
+    };
+    const onRemoved: {
+      addListener(callback: (tabId: number) => void): void;
+      removeListener(callback: (tabId: number) => void): void;
+    };
+  }
+
+  namespace scripting {
+    function executeScript(injection: {
+      target: { tabId: number };
+      files?: string[];
+    }): Promise<unknown[]>;
   }
 
   namespace sidePanel {

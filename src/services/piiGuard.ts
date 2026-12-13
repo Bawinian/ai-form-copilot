@@ -110,7 +110,7 @@ export function buildStructuredFollowUp(
   }
 
   if (secureFields.length > 0) {
-    lines.push('\n🔒 Secure Information (use Secure Mode below so AI never sees raw values):');
+    lines.push('\n🔒 Ultra-Secure Inputs (use Ultra-Secure Mode below so raw values stay masked on-device):');
     secureFields.forEach((f, idx) => {
       const g = getFieldGuidance(f);
       lines.push(`${idx + 1}. ${f.label} — e.g. ${g.example}`);

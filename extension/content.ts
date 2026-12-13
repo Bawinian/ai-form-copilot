@@ -1,12 +1,161 @@
 import {
   applyHydratedMappings,
+  clearFieldValue,
+  injectFieldValue,
   injectInputValue,
   scrapeFormFields,
   scrollAndHighlightField,
+  scrollAndHighlightSubmitButton,
+  syncFieldNumberBadges,
+  type FieldBadgeStatus,
 } from '../src/engine/domBridge';
-import type { HydratedFieldMapping } from '../src/types/copilot';
+import { FormLaserPointer } from '../src/engine/laserPointer';
+import type { HydratedFieldMapping, ScrapedField } from '../src/types/copilot';
 
 const BADGE_HOST_ID = 'formbuddy-owl-peek-host';
+const LOADED_FLAG = '__formbuddyContentLoaded_v2';
+let activeLaser: FormLaserPointer | null = null;
+let cachedFields: ScrapedField[] = [];
+const badgeStatuses = new Map<string, FieldBadgeStatus>();
+
+function getOrCreatePageLaser(): FormLaserPointer {
+  if (activeLaser && activeLaser.isAlive()) return activeLaser;
+  activeLaser?.destroy();
+  activeLaser = new FormLaserPointer(document.body);
+  return activeLaser;
+}
+
+function refreshPageBadges(activeSelector: string | null): void {
+  if (!document.body) return;
+  if (cachedFields.length === 0) {
+    cachedFields = scrapeFormFields(document.body);
+  }
+  syncFieldNumberBadges(document.body, cachedFields, badgeStatuses, activeSelector);
+}
+
+function findScrapedFieldForEl(el: HTMLElement): ScrapedField | undefined {
+  if (cachedFields.length === 0 && document.body) {
+    cachedFields = scrapeFormFields(document.body);
+  }
+  const id = el.getAttribute('id');
+  if (id) {
+    const sel = `#${CSS.escape(id)}`;
+    const byId =
+      cachedFields.find((f) => f.selector === sel) ??
+      cachedFields.find((f) => f.groupChoices?.some((c) => c.selector === sel));
+    if (byId) return byId;
+  }
+  const name = el.getAttribute('name')?.trim();
+  if (name) {
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const val = (el as HTMLInputElement).value;
+    if ((type === 'radio' || type === 'checkbox') && val) {
+      const sel = `${el.tagName.toLowerCase()}[name="${CSS.escape(name)}"][value="${CSS.escape(val)}"]`;
+      const inGroup = cachedFields.find(
+        (f) => f.selector === sel || f.groupChoices?.some((c) => c.selector === sel)
+      );
+      if (inGroup) return inGroup;
+    }
+    const byName = cachedFields.find((f) => f.name === name || f.groupName === name);
+    if (byName) return byName;
+  }
+  const idx = el.getAttribute('data-copilot-idx');
+  if (idx) {
+    const sel = `${el.tagName.toLowerCase()}[data-copilot-idx="${idx}"]`;
+    const byIdx = cachedFields.find((f) => f.selector === sel);
+    if (byIdx) return byIdx;
+  }
+  return undefined;
+}
+
+function readDomValueForField(field: ScrapedField): string {
+  const root = document.body ?? document;
+  if (field.type === 'radio_group' && field.groupChoices?.length) {
+    const picked = field.groupChoices.find(
+      (c) => Boolean(root.querySelector<HTMLInputElement>(c.selector)?.checked)
+    );
+    return picked ? picked.label : '';
+  }
+  if (field.type === 'checkbox_group' && field.groupChoices?.length) {
+    return field.groupChoices
+      .filter((c) => Boolean(root.querySelector<HTMLInputElement>(c.selector)?.checked))
+      .map((c) => c.label)
+      .join(', ');
+  }
+  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+    field.selector
+  );
+  if (!el) return '';
+  const isCheck =
+    el.tagName.toUpperCase() === 'INPUT' &&
+    ['checkbox', 'radio'].includes((el as HTMLInputElement).type.toLowerCase());
+  if (isCheck) return (el as HTMLInputElement).checked ? el.value || 'true' : '';
+  return el.value || '';
+}
+
+let focusSyncTimer: number | null = null;
+let valueSyncTimer: number | null = null;
+
+// Two-way Page -> Extension sync: clicking/focusing any field on the page jumps the Side Panel & purple laser!
+document.addEventListener('focusin', (e) => {
+  const el = e.target as HTMLElement | null;
+  if (!el || !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
+  const matched = findScrapedFieldForEl(el);
+  if (!matched) return;
+
+  if (focusSyncTimer) window.clearTimeout(focusSyncTimer);
+  focusSyncTimer = window.setTimeout(() => {
+    focusSyncTimer = null;
+    if (activeLaser && activeLaser.isAlive()) {
+      void activeLaser.restOnElement(el, { scroll: false });
+      refreshPageBadges(matched.selector);
+    }
+    try {
+      chrome.runtime.sendMessage({
+        type: 'PAGE_FIELD_FOCUSED',
+        selector: matched.selector,
+        value: readDomValueForField(matched),
+      });
+    } catch {
+      // Side panel might be closed
+    }
+  }, 35);
+});
+
+const notifyPageValueChange = (target: EventTarget | null) => {
+  const el = target as HTMLElement | null;
+  if (!el || !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
+  const matched = findScrapedFieldForEl(el);
+  if (!matched) return;
+  const val = readDomValueForField(matched);
+  if (val.trim()) {
+    badgeStatuses.set(matched.selector, 'vault');
+  } else {
+    badgeStatuses.delete(matched.selector);
+  }
+  if (activeLaser && activeLaser.isAlive()) {
+    refreshPageBadges(matched.selector);
+  }
+  try {
+    chrome.runtime.sendMessage({
+      type: 'PAGE_FIELD_CHANGED',
+      selector: matched.selector,
+      value: val,
+    });
+  } catch {
+    // Side panel might be closed
+  }
+};
+
+document.addEventListener('change', (e) => notifyPageValueChange(e.target), true);
+document.addEventListener(
+  'input',
+  (e) => {
+    if (valueSyncTimer) window.clearTimeout(valueSyncTimer);
+    valueSyncTimer = window.setTimeout(() => notifyPageValueChange(e.target), 260);
+  },
+  true
+);
 
 function mountPeekingOwlBadge(fieldCount: number): void {
   if (document.getElementById(BADGE_HOST_ID)) return;
@@ -94,10 +243,16 @@ window.setTimeout(() => {
   }
 }, 900);
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+if (!(window as unknown as Record<string, boolean>)[LOADED_FLAG]) {
+  (window as unknown as Record<string, boolean>)[LOADED_FLAG] = true;
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   try {
     if (msg?.type === 'SCRAPE_FORM') {
-      const fields = scrapeFormFields(document);
+      const root = document.body ?? document;
+      const fields = scrapeFormFields(root);
+      cachedFields = fields;
+      refreshPageBadges(null);
       sendResponse({
         ok: true,
         title: document.title || location.hostname,
@@ -109,18 +264,116 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
     if (msg?.type === 'APPLY_MAPPINGS') {
       const mappings = (msg.mappings || []) as HydratedFieldMapping[];
-      const applied = applyHydratedMappings(document, mappings);
-      sendResponse({ ok: true, applied });
+      void (async () => {
+        try {
+          const root = document.body ?? document;
+          cachedFields = scrapeFormFields(root);
+          const orderBySelector = new Map(cachedFields.map((f, idx) => [f.selector, idx]));
+          const sorted = [...mappings].sort(
+            (a, b) => (orderBySelector.get(a.selector) ?? 999) - (orderBySelector.get(b.selector) ?? 999)
+          );
+
+          const laser = getOrCreatePageLaser();
+          let appliedCount = 0;
+          const appliedSelectors: string[] = [];
+
+          // Beat 1: Glide the glowing purple laser box-by-box and fill one by one
+          for (const item of sorted) {
+            const targetEl = document.querySelector<HTMLElement>(item.selector);
+            if (targetEl) {
+              await laser.moveToElement(targetEl);
+            }
+            const didApply = applyHydratedMappings(root, [item], cachedFields);
+            if (didApply > 0) {
+              appliedCount += didApply;
+              appliedSelectors.push(item.selector);
+              badgeStatuses.set(item.selector, item.is_ai_generated ? 'ai' : 'vault');
+            }
+            refreshPageBadges(item.selector);
+          }
+
+          // Beat 2: Highlight required unfilled boxes in translucent red + vibrate red badges
+          const filledSet = new Set(badgeStatuses.keys());
+          const missingFields = cachedFields.filter(
+            (f) =>
+              f.type !== 'submit' &&
+              !filledSet.has(f.selector) &&
+              (f.required || !/\boptional\b/i.test(f.label))
+          );
+
+          for (const mf of missingFields) {
+            const el = document.querySelector<HTMLElement>(mf.selector);
+            if (!el) continue;
+            el.style.borderColor = '#EF4444';
+            el.style.backgroundColor = 'rgba(239, 68, 68, 0.14)';
+            el.style.boxShadow = '0 0 0 2px rgba(239, 68, 68, 0.24)';
+            el.dataset.copilotStatus = 'missing';
+            refreshPageBadges(null);
+            await new Promise((r) => window.setTimeout(r, 110));
+          }
+
+          // Rest the living red laser on the first unfilled box (or Submit button if done!)
+          const restTarget =
+            missingFields[0] ?? cachedFields.find((f) => f.type === 'submit') ?? cachedFields[0];
+          if (restTarget) {
+            const restEl = document.querySelector<HTMLElement>(restTarget.selector);
+            if (restEl) {
+              await laser.restOnElement(restEl);
+              refreshPageBadges(restTarget.selector);
+            }
+          }
+
+          sendResponse({ ok: true, applied: appliedCount, appliedSelectors });
+        } catch (err) {
+          sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Laser fill error' });
+        }
+      })();
       return true;
     }
 
     if (msg?.type === 'FILL_SINGLE') {
-      const el = document.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-        msg.selector
-      );
-      if (el) {
-        injectInputValue(el, msg.value, Boolean(msg.isAi));
-        scrollAndHighlightField(document, msg.selector);
+      const root = document.body ?? document;
+      if (cachedFields.length === 0) cachedFields = scrapeFormFields(root);
+      const fieldMeta =
+        (msg.field as ScrapedField | undefined) ??
+        cachedFields.find((f) => f.selector === msg.selector);
+      const el = document.querySelector<HTMLElement>(msg.selector);
+
+      if (el || fieldMeta) {
+        let ok = false;
+        if (fieldMeta) {
+          ok = injectFieldValue(root, fieldMeta, String(msg.value ?? ''), Boolean(msg.isAi));
+        } else if (el) {
+          ok = injectInputValue(
+            el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+            String(msg.value ?? ''),
+            Boolean(msg.isAi)
+          );
+        }
+        if (ok) {
+          if (String(msg.value ?? '').trim()) {
+            badgeStatuses.set(msg.selector, msg.isAi ? 'ai' : 'vault');
+          } else {
+            badgeStatuses.delete(msg.selector);
+          }
+        }
+        refreshPageBadges(msg.selector);
+        sendResponse({ ok });
+      } else {
+        sendResponse({ ok: false });
+      }
+      return true;
+    }
+
+    if (msg?.type === 'CLEAR_SINGLE') {
+      const root = document.body ?? document;
+      const fieldMeta =
+        (msg.field as ScrapedField | undefined) ??
+        cachedFields.find((f) => f.selector === msg.selector);
+      if (fieldMeta) {
+        clearFieldValue(root, fieldMeta);
+        badgeStatuses.delete(fieldMeta.selector);
+        refreshPageBadges(fieldMeta.selector);
         sendResponse({ ok: true });
       } else {
         sendResponse({ ok: false });
@@ -128,8 +381,28 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return true;
     }
 
+    if (msg?.type === 'SPOTLIGHT_SUBMIT') {
+      const root = document.body ?? document;
+      const found = scrollAndHighlightSubmitButton(root);
+      const submitField = cachedFields.find((f) => f.type === 'submit');
+      if (submitField) {
+        const el = document.querySelector<HTMLElement>(submitField.selector);
+        if (el) {
+          void getOrCreatePageLaser().restOnElement(el);
+          refreshPageBadges(submitField.selector);
+        }
+      }
+      sendResponse({ ok: found });
+      return true;
+    }
+
     if (msg?.type === 'HIGHLIGHT_FIELD') {
       const found = scrollAndHighlightField(document, msg.selector);
+      const el = document.querySelector<HTMLElement>(msg.selector);
+      if (el) {
+        void getOrCreatePageLaser().restOnElement(el);
+        refreshPageBadges(msg.selector);
+      }
       sendResponse({ ok: found });
       return true;
     }
@@ -138,3 +411,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   return false;
 });
+}

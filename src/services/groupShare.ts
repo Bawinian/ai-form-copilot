@@ -13,7 +13,7 @@ export function buildScholarshipGroupShareText({ title, url, deadline }: GroupSh
     `🎓 ${title || 'Scholarship Application'}`,
     deadline ? `📅 Deadline: ${deadline}` : null,
     `🔗 Apply here: ${url}`,
-    `🦉 Tip: Open in Chrome with FormBuddy to auto-fill your details in seconds.`,
+    `🦉 Tip: Fill it in seconds with RapidFill (https://rapidfill.pages.dev) — free, private & zero auto-submit.`,
   ].filter(Boolean);
 
   return lines.join('\n');

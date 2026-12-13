@@ -133,16 +133,25 @@ export const DEFAULT_VAULT_ENTRIES: VaultEntry[] = [
   },
 ];
 
-const ENV_DEEPSEEK_API_KEY =
-  (import.meta.env.VITE_DEEPSEEK_API_KEY as string | undefined)?.trim() || '';
+// Strictly dev-only env fallback; dead-code eliminated in production builds so zero API keys ever bundle!
+const ENV_DEEPSEEK_API_KEY = import.meta.env.DEV
+  ? (import.meta.env.VITE_DEEPSEEK_API_KEY as string | undefined)?.trim() || ''
+  : '';
 
-export const HAS_BUILTIN_AI_KEY = ENV_DEEPSEEK_API_KEY.length > 0;
+export const PROXY_API_SENTINEL = '__RAPIDFILL_PROXY__';
+export const HAS_BUILTIN_AI_KEY = import.meta.env.PROD || ENV_DEEPSEEK_API_KEY.length > 0;
 
 /**
- * Resolves the active API key: user's BYOK key overrides the built-in default key.
+ * Resolves the active API key:
+ * - User BYOK key overrides everything.
+ * - Dev mode uses local .env key via Vite dev proxy.
+ * - Production & Extension use RapidFill's Cloudflare proxy (secret stays server-side).
  */
 export function getEffectiveApiKey(settings: AppSettings): string {
-  return (settings.apiKey || '').trim() || ENV_DEEPSEEK_API_KEY;
+  const userKey = (settings.apiKey || '').trim();
+  if (userKey) return userKey;
+  if (import.meta.env.DEV && ENV_DEEPSEEK_API_KEY) return ENV_DEEPSEEK_API_KEY;
+  return PROXY_API_SENTINEL;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -238,7 +247,7 @@ export function upsertVaultEntry(entry: VaultEntry): VaultEntry[] {
   const updated =
     idx >= 0
       ? current.map((item, i) => (i === idx ? nextEntry : item))
-      : [...current, nextEntry];
+      : [nextEntry, ...current];
 
   saveVault(updated);
   markVaultCustomized();
@@ -276,7 +285,7 @@ export function safeSaveVaultEntry(entry: VaultEntry): SafeVaultSaveResult {
     };
     const updated = existing
       ? current.map((item) => (item.key === existing.key ? nextEntry : item))
-      : [...current, nextEntry];
+      : [nextEntry, ...current];
     saveVault(updated);
     markVaultCustomized();
     return { vault: updated, savedEntry: nextEntry };
@@ -400,4 +409,77 @@ export function loadSettings(): AppSettings {
 
 export function saveSettings(settings: AppSettings): void {
   localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+}
+
+export interface FullProfilesBackup {
+  v: 2;
+  exportedAt: number;
+  activeProfileId: string;
+  profiles: VaultProfile[];
+  vaultsByProfile: Record<string, VaultEntry[]>;
+}
+
+/**
+ * Snapshots ALL local profiles and their My Info vaults for zero-knowledge encrypted sync.
+ */
+export function exportAllProfilesData(): FullProfilesBackup {
+  const profiles = loadProfiles();
+  const vaultsByProfile: Record<string, VaultEntry[]> = {};
+  for (const p of profiles) {
+    vaultsByProfile[p.id] = loadVault(p.id);
+  }
+  return {
+    v: 2,
+    exportedAt: Date.now(),
+    activeProfileId: getActiveProfileId(),
+    profiles,
+    vaultsByProfile,
+  };
+}
+
+/**
+ * Merges a decrypted multi-profile backup cleanly into local storage without wiping existing keys.
+ */
+export function importAllProfilesData(backup: FullProfilesBackup): {
+  profiles: VaultProfile[];
+  activeProfileId: string;
+  activeVault: VaultEntry[];
+  importedEntriesCount: number;
+} {
+  const existingProfiles = loadProfiles();
+  const byId = new Map<string, VaultProfile>(existingProfiles.map((p) => [p.id, p]));
+  for (const p of backup.profiles || []) {
+    if (p?.id && p?.name && !byId.has(p.id)) {
+      byId.set(p.id, p);
+    }
+  }
+  const mergedProfiles = Array.from(byId.values());
+  saveProfiles(mergedProfiles);
+
+  let importedEntriesCount = 0;
+  for (const [profileId, incomingEntries] of Object.entries(backup.vaultsByProfile || {})) {
+    if (!Array.isArray(incomingEntries)) continue;
+    const existingEntries = loadVault(profileId);
+    const mergedMap = new Map<string, VaultEntry>(existingEntries.map((e) => [e.key, e]));
+    for (const item of incomingEntries) {
+      if (!item?.key || !item?.value) continue;
+      const prev = mergedMap.get(item.key);
+      if (!prev || (item.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+        mergedMap.set(item.key, item);
+      }
+      importedEntriesCount += 1;
+    }
+    saveVault(Array.from(mergedMap.values()), profileId);
+    markVaultCustomized(profileId);
+  }
+
+  const nextActive = setActiveProfileId(
+    byId.has(backup.activeProfileId) ? backup.activeProfileId : getActiveProfileId()
+  );
+  return {
+    profiles: mergedProfiles,
+    activeProfileId: nextActive,
+    activeVault: loadVault(nextActive),
+    importedEntriesCount,
+  };
 }

@@ -19,11 +19,18 @@ export interface AiUsageStats {
   cacheMissTokens: number;
 }
 
+import { PROXY_API_SENTINEL } from './vault';
+
 const USAGE_STORAGE_KEY = 'formbuddy_ai_usage_v1';
 
-const DEEPSEEK_ENDPOINT = import.meta.env.DEV
-  ? '/api/deepseek'
-  : 'https://api.deepseek.com/chat/completions';
+export const RAPIDFILL_API_ORIGIN = 'https://rapidfill.pages.dev';
+
+function resolveDeepSeekEndpoint(): string {
+  if (typeof window !== 'undefined' && /^(chrome|moz|edge)-extension:/i.test(window.location.protocol)) {
+    return `${RAPIDFILL_API_ORIGIN}/api/deepseek`;
+  }
+  return '/api/deepseek';
+}
 
 export function getAiUsageStats(): AiUsageStats {
   try {
@@ -83,12 +90,16 @@ export async function callDeepSeekJson<T>(options: DeepSeekJsonOptions): Promise
     body.temperature = temperature;
   }
 
-  const res = await fetch(DEEPSEEK_ENDPOINT, {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKey && apiKey !== PROXY_API_SENTINEL) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const res = await fetch(resolveDeepSeekEndpoint(), {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
+    headers,
     body: JSON.stringify(body),
   });
 

@@ -67,15 +67,15 @@ export function createBlankThread(): ChatThread {
 export function loadThreads(): ChatThread[] {
   try {
     const raw = localStorage.getItem(THREADS_STORAGE_KEY);
-    if (!raw) return [createSeedThread()];
+    if (!raw) return [createBlankThread()];
     const parsed = JSON.parse(raw) as ChatThread[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return [createSeedThread()];
+    if (!Array.isArray(parsed) || parsed.length === 0) return [createBlankThread()];
     return parsed.map((t) => ({
       ...t,
       draft: typeof t.draft === 'string' ? t.draft : '',
     }));
   } catch {
-    return [createSeedThread()];
+    return [createBlankThread()];
   }
 }
 

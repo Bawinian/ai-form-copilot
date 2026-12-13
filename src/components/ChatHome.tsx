@@ -15,6 +15,7 @@ import {
   Share2,
   ShieldAlert,
   Sparkles,
+  Timer,
   UserRound,
   Volume2,
   VolumeX,
@@ -30,7 +31,7 @@ import { InlineConfirmCard, type EditableConfirmRow } from './InlineConfirmCard'
 import { hasStreamedMessage, isFreshMessageId, MarkdownMessage } from './MarkdownMessage';
 
 export interface ChatMessageConfirmCard {
-  mode: 'save_info' | 'prefill_plan' | 'form_apply';
+  mode: 'save_info' | 'prefill_plan' | 'form_apply' | 'prep_sprint';
   isSecure?: boolean;
   title: string;
   subtitle?: string;
@@ -65,6 +66,7 @@ export interface ChatMessage {
   proposedActionStatus?: 'pending' | 'approved' | 'declined';
   confirmCard?: ChatMessageConfirmCard;
   piiIntercept?: ChatMessagePiiIntercept;
+  prepSprintPresets?: string[];
 }
 
 export interface ActiveSubjectCard {
@@ -115,7 +117,11 @@ interface ChatHomeProps {
   onParseSecureText?: (rawText: string) => void;
   onStartFillInChat?: () => void;
   hasCustomVault?: boolean;
+  activeProfileName?: string;
+  isDefaultProfile?: boolean;
   onOpenMyInfo?: () => void;
+  onOpenTutorial?: () => void;
+  onStartPrepSprint?: (topic?: string) => void;
 }
 
 interface StarterSuggestion {
@@ -199,7 +205,11 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
   onParseSecureText,
   onStartFillInChat,
   hasCustomVault = true,
+  activeProfileName = 'Default',
+  isDefaultProfile = true,
   onOpenMyInfo,
+  onOpenTutorial,
+  onStartPrepSprint,
 }) => {
   const [localDraft, setLocalDraft] = useState(draft ?? '');
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -493,17 +503,37 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
             </p>
 
             <div className="duo-hero-actions">
-              <button
-                type="button"
-                className="duo-primary-btn hero-stagger-1"
-                onClick={() =>
-                  onSendMessage('https://innovators.org/fellowship — Can you help me apply to this?')
-                }
-              >
-                <Link2 size={18} />
-                <span>Try Demo Scholarship</span>
-                <ArrowRight size={18} />
-              </button>
+              {!hasCustomVault ? (
+                <button
+                  type="button"
+                  className="duo-primary-btn hero-stagger-1"
+                  onClick={() => {
+                    hapticSnap();
+                    if (onOpenTutorial) {
+                      onOpenTutorial();
+                    } else {
+                      onDraftChange('My name is ');
+                      composerInputRef.current?.focus();
+                    }
+                  }}
+                >
+                  <Sparkles size={18} />
+                  <span>I&apos;m New — Set Up My Info</span>
+                  <ArrowRight size={18} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="duo-primary-btn hero-stagger-1"
+                  onClick={() =>
+                    onSendMessage('https://innovators.org/fellowship')
+                  }
+                >
+                  <Link2 size={18} />
+                  <span>Try Demo Scholarship</span>
+                  <ArrowRight size={18} />
+                </button>
+              )}
 
               <div
                 className="suggestion-carousel hero-stagger-2"
@@ -557,6 +587,31 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
               </div>
 
               <div className="duo-quiet-links hero-stagger-4">
+                {!hasCustomVault && (
+                  <>
+                    <button
+                      type="button"
+                      className="duo-quiet-btn"
+                      onClick={() => onSendMessage('https://innovators.org/fellowship')}
+                    >
+                      <Link2 size={14} />
+                      <span>Try demo</span>
+                    </button>
+                    <span className="duo-quiet-dot" aria-hidden="true">•</span>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="duo-quiet-btn"
+                  onClick={() => {
+                    hapticSnap();
+                    onStartPrepSprint?.();
+                  }}
+                >
+                  <Timer size={14} />
+                  <span>Prep Sprint</span>
+                </button>
+                <span className="duo-quiet-dot" aria-hidden="true">•</span>
                 <button
                   type="button"
                   className="duo-quiet-btn"
@@ -570,7 +625,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                   type="button"
                   className="duo-quiet-btn"
                   onClick={() => {
-                    onDraftChange('Remember my details: ');
+                    onDraftChange('My name is ');
                     window.setTimeout(() => composerInputRef.current?.focus(), 40);
                   }}
                 >
@@ -639,6 +694,25 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                       <span key={item.key} className="saved-info-pill">
                         <Check size={12} /> Saved {item.label}: {item.value}
                       </span>
+                    ))}
+                  </div>
+                )}
+
+                {msg.prepSprintPresets && msg.prepSprintPresets.length > 0 && (
+                  <div className="prep-sprint-presets">
+                    {msg.prepSprintPresets.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className="prep-preset-chip"
+                        disabled={isThinking}
+                        onClick={() => {
+                          hapticSnap();
+                          onStartPrepSprint?.(preset);
+                        }}
+                      >
+                        ⚡ {preset}
+                      </button>
                     ))}
                   </div>
                 )}
@@ -719,7 +793,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                       <div className="inline-confirm-dismissed">
                         <span>
                           {msg.piiIntercept.status === 'saved_secure'
-                            ? '🔒 Moved to on-device Secure Review below.'
+                            ? '🔒 Moved to on-device Ultra-Secure Review below.'
                             : msg.piiIntercept.status === 'sent_anyway'
                               ? 'Sent to AI as requested.'
                               : 'Cancelled — nothing was sent.'}
@@ -752,7 +826,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                       ) : msg.proposedAction.type === 'open_my_info' ? (
                         <strong>Open your saved My Info vault</strong>
                       ) : (
-                        <strong>Open on-device Secure Input Mode</strong>
+                        <strong>Open on-device Ultra-Secure Mode</strong>
                       )}
                     </div>
 
@@ -777,7 +851,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                           <Check size={15} style={{ flexShrink: 0 }} />
                           <span>
                             {msg.proposedAction.type === 'open_secure_mode'
-                              ? 'Open Secure'
+                              ? 'Open Ultra-Secure'
                               : 'Approve'}
                           </span>
                         </button>
@@ -868,7 +942,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                     onClick={() => openSecureMode()}
                   >
                     <Lock size={14} />
-                    <span>Open Secure Input Mode</span>
+                    <span>Open Ultra-Secure Mode</span>
                   </button>
                 )}
                   </div>
@@ -942,11 +1016,20 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
       </div>
 
       <div className="composer-wrap">
-        {!hasCustomVault && !disclaimerDismissed && !secureMode && (
+        {!hasCustomVault && !disclaimerDismissed && !secureMode && !structuredMode && (
           <div className="offline-demo-disclaimer" role="note">
             <span className="odd-text">
-              Using demo info — chat naturally to save yours, or tap <strong>🔒</strong> for private
-              details.
+              {isDefaultProfile ? (
+                <>
+                  Using demo info — chat naturally to save yours, or tap <strong>🔒</strong> for
+                  private details.
+                </>
+              ) : (
+                <>
+                  No details saved in <strong>{activeProfileName}</strong> yet — tell me about you
+                  to save yours, or tap <strong>🔒</strong> for private details.
+                </>
+              )}
             </span>
             <div className="odd-actions">
               {onOpenMyInfo && (
@@ -981,7 +1064,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
               <ShieldAlert size={16} style={{ flexShrink: 0, marginTop: 2 }} />
               <div style={{ fontSize: '0.78rem', lineHeight: 1.38 }}>
                 <strong>Sensitive info detected ({piiWarning.reasons.join(', ')}).</strong>
-                <div>Switch to Secure Mode so raw values stay on your device and never go to AI.</div>
+                <div>Switch to Ultra-Secure Mode so raw values stay masked on-device and never touch AI.</div>
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
@@ -995,7 +1078,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                 }}
               >
                 <Lock size={12} />
-                <span>Use Secure Mode</span>
+                <span>Use Ultra-Secure Mode</span>
               </button>
               <button
                 type="button"
@@ -1025,7 +1108,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
           <form className="secure-composer" onSubmit={handleSecureSubmit}>
             <div className="secure-composer-head">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <Lock size={13} /> Secure Input • Values stay on-device (keys only to AI)
+                <Lock size={13} /> Ultra-Secure Inputs • Masked on-device (keys only to AI)
               </span>
               <button
                 type="button"
@@ -1226,8 +1309,8 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
             <button
               type="button"
               className="composer-icon-btn"
-              aria-label="Switch to Secure Input Mode"
-              title="Secure Input Mode (keys only sent to AI)"
+              aria-label="Switch to Ultra-Secure Mode"
+              title="Ultra-Secure Inputs (masked on-device, keys only sent to AI)"
               onClick={() => openSecureMode()}
               style={{ color: '#059669' }}
             >

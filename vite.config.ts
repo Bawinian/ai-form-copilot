@@ -17,6 +17,52 @@ function formProxyPlugin(): Plugin {
         });
       });
 
+      // DEV-ONLY IN-MEMORY ZERO-KNOWLEDGE SYNC LOCKER (mirrors functions/api/sync.ts locally)
+      const devSyncStore = new Map<string, string>();
+      server.middlewares.use('/api/sync', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        const code = String(req.headers['x-sync-code'] || '')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9-]/g, '');
+        if (code.replace(/-/g, '').length < 8) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'Sync Code must be at least 8 characters.' }));
+          return;
+        }
+        const method = (req.method || 'GET').toUpperCase();
+        if (method === 'GET') {
+          const hit = devSyncStore.get(code);
+          if (!hit) {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ error: 'No encrypted backup found for this Sync Code.' }));
+            return;
+          }
+          res.statusCode = 200;
+          res.end(hit);
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await new Promise<string>((resolve) => {
+            let d = '';
+            req.on('data', (c) => (d += c));
+            req.on('end', () => resolve(d));
+          });
+          devSyncStore.set(code, body);
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: true, updatedAt: Date.now() }));
+          return;
+        }
+        if (method === 'DELETE') {
+          devSyncStore.delete(code);
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: true, deleted: true }));
+          return;
+        }
+        res.statusCode = 405;
+        res.end(JSON.stringify({ error: 'Method not allowed' }));
+      });
+
       server.middlewares.use('/api/deepseek', (req, res) => {
         let body = '';
         req.on('data', (chunk) => {

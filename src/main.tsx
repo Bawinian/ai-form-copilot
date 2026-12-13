@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { LandingPage } from './components/LandingPage';
+import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { initMaterialRippleEngine } from './services/androidFeel';
 import './index.css';
 
@@ -117,10 +119,55 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+type AppRoute = 'landing' | 'app' | 'privacy';
+
+function parseRoute(pathname: string): AppRoute {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/app') return 'app';
+  if (clean === '/privacy') return 'privacy';
+  return 'landing';
+}
+
+const RootRouter: React.FC = () => {
+  const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname));
+
+  useEffect(() => {
+    const onPop = () => setRoute(parseRoute(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const navigate = (nextPath: '/' | '/app' | '/privacy') => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setRoute(parseRoute(nextPath));
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  if (route === 'app') {
+    return <App />;
+  }
+  if (route === 'privacy') {
+    return (
+      <PrivacyPolicyPage
+        onBackHome={() => navigate('/')}
+        onLaunchApp={() => navigate('/app')}
+      />
+    );
+  }
+  return (
+    <LandingPage
+      onLaunchApp={() => navigate('/app')}
+      onOpenPrivacy={() => navigate('/privacy')}
+    />
+  );
+};
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AppErrorBoundary>
-      <App />
+      <RootRouter />
     </AppErrorBoundary>
   </React.StrictMode>
 );

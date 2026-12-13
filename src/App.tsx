@@ -10,7 +10,9 @@ import {
   MessageCircle,
   Plus,
   Settings,
+  Sparkles,
   SquarePen,
+  Timer,
   Trash2,
   UserRound,
   X,
@@ -22,7 +24,9 @@ import {
   type StructuredEntryInput,
 } from './components/ChatHome';
 import type { EditableConfirmRow } from './components/InlineConfirmCard';
+import { MemoryToast, type MemoryToastData } from './components/MemoryToast';
 import { MyInfoView } from './components/MyInfoView';
+import { PipTutorialOverlay } from './components/PipTutorialOverlay';
 import { SettingsView } from './components/SettingsView';
 import {
   SubjectCardWorkspace,
@@ -39,12 +43,12 @@ import { routeChatMessage, type ProposedAction } from './services/chatRouter';
 import { fetchExternalFormHtml } from './services/formFetcher';
 import { runLayer1Matcher } from './services/layer1Matcher';
 import { buildStructuredFollowUp, isSecureField } from './services/piiGuard';
+import { generatePrepSprintKeys, PREP_SPRINT_PRESETS } from './services/prepSprint';
 import { parseSecureInputText } from './services/secureParser';
 import { hydrateFieldMappings } from './services/tokenizer';
 import {
   clearThreads,
   createBlankThread,
-  createSeedThread,
   loadThreads,
   saveThreads,
   type ChatThread,
@@ -172,6 +176,7 @@ export const App: React.FC = () => {
   const [returnToFormFromInfo, setReturnToFormFromInfo] = useState(false);
   const [isFormFullScreen, setIsFormFullScreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
   const [privacyToast, setPrivacyToast] = useState(false);
 
   const [profiles, setProfiles] = useState<VaultProfile[]>(() => loadProfiles());
@@ -218,6 +223,15 @@ export const App: React.FC = () => {
   const [activeThreadId, setActiveThreadId] = useState<string>(() => loadThreads()[0].id);
   const [isThinking, setIsThinking] = useState(false);
   const [autoFillOnOpen, setAutoFillOnOpen] = useState(false);
+  const [memoryToast, setMemoryToast] = useState<MemoryToastData | null>(null);
+
+  const pushMemoryToast = (
+    kind: MemoryToastData['kind'],
+    message: string,
+    undoEntry?: VaultEntry
+  ) => {
+    setMemoryToast({ id: Date.now(), kind, message, undoEntry });
+  };
   const workspaceSnapshotsRef = useRef<Record<string, WorkspaceFormSnapshot>>({});
   const lastNotifiedSummaryRef = useRef<Record<string, string>>({});
   const loginWallNotifiedRef = useRef<Set<string>>(new Set());
@@ -445,6 +459,48 @@ export const App: React.FC = () => {
 
     setIsThinking(true);
     try {
+      const sprintMatch = text.trim().match(/^prep\s+sprint(?:\s+(?:for|about|on))?\s*(.*)$/i);
+      if (sprintMatch) {
+        const customTopic = sprintMatch[1]?.trim();
+        if (!customTopic) {
+          setIsThinking(false);
+          pushMessageToThread(threadId, {
+            role: 'assistant',
+            text: "Ready for a **60-second Prep Sprint**? Pick what you're applying for below — I'll check which details you're missing (only key names, never your values) so you can speed-fill them with **zero clutter** in My Info:",
+            prepSprintPresets: [...PREP_SPRINT_PRESETS],
+          });
+          return;
+        }
+        const sprint = await generatePrepSprintKeys(customTopic, vault, settings);
+        pushMessageToThread(threadId, {
+          role: 'assistant',
+          text:
+            sprint.fields.length > 0
+              ? `Generated **${sprint.fields.length} high-probability fields** for **${sprint.topic}** that aren't in your **${activeProfile.name}** profile yet! Hit **60s Timer** if you want a challenge — only boxes you fill get saved.`
+              : `Your **${activeProfile.name}** profile already covers the main fields for **${sprint.topic}**!`,
+          confirmCard:
+            sprint.fields.length > 0
+              ? {
+                  mode: 'prep_sprint',
+                  isSecure: false,
+                  title: `Prep Sprint • ${sprint.topic}`,
+                  subtitle: 'Skip any you do not need — zero empty keys are ever added to My Info.',
+                  rows: sprint.fields.map((f, idx) => ({
+                    id: `ps-${idx}-${Date.now()}`,
+                    key: f.key,
+                    label: f.label,
+                    value: '',
+                    category: f.category,
+                    placeholder: f.placeholder,
+                    hint: f.hint,
+                  })),
+                  status: 'pending',
+                }
+              : undefined,
+        });
+        return;
+      }
+
       const pendingNormalFields = (activeThread.pendingMissingFields ?? [])
         .filter((f) => !f.isSecure)
         .map((f) => ({ selector: f.selector, label: f.label }));
@@ -644,7 +700,7 @@ export const App: React.FC = () => {
           .replace(/^_|_$/g, '')
       ).slice(0, 40);
 
-      if (card.mode === 'save_info') {
+      if (card.mode === 'save_info' || card.mode === 'prep_sprint') {
         const res = safeSaveVaultEntry({
           key: /^(CGPA|CUMULATIVE_GPA|GPA)$/i.test(normalizedKey) ? 'GPA' : normalizedKey,
           label: cleanLabel,
@@ -690,6 +746,16 @@ export const App: React.FC = () => {
 
     setVault(latestVault);
     hapticSuccess();
+    const savedCount = rows.filter((r) => r.label.trim() && r.value.trim()).length;
+    if (
+      savedCount > 0 &&
+      (card.mode === 'save_info' || card.mode === 'prep_sprint' || (card.mode === 'form_apply' && saveToMyInfo))
+    ) {
+      pushMemoryToast(
+        'saved',
+        `Saved ${savedCount} item${savedCount === 1 ? '' : 's'} to My Info`
+      );
+    }
 
     updateThread(threadId, (t) => {
       const nextFormValues =
@@ -773,7 +839,7 @@ export const App: React.FC = () => {
       normalRemaining.length > 0
         ? `Locked in **${rows.length} of ${totalCount} boxes**! Fill in the remaining boxes right here below:`
         : secureRemaining.length > 0
-          ? `Locked in **${rows.length} of ${totalCount} boxes**! Use **Secure Input Mode** below for the private fields (${secureRemaining.map((s) => s.label).join(', ')}).`
+          ? `Locked in **${rows.length} of ${totalCount} boxes**! Use **Ultra-Secure Mode** below for the private fields (${secureRemaining.map((s) => s.label).join(', ')}).`
           : `Locked in **${rows.length} of ${totalCount} boxes**! Everything is ready — open the form anytime to review and submit.`;
 
     const structuredCard: ChatMessage['confirmCard'] =
@@ -866,6 +932,13 @@ export const App: React.FC = () => {
 
     setVault(latestVault);
     hapticSuccess();
+    const savedEntriesCount = entries.filter((e) => e.saveToVault).length;
+    if (savedEntriesCount > 0) {
+      pushMemoryToast(
+        'saved',
+        `Saved ${savedEntriesCount} item${savedEntriesCount === 1 ? '' : 's'} to My Info`
+      );
+    }
     const summary = entries.map((e) => `**${e.label}**: ${e.value}`).join(' • ');
 
     updateThread(threadId, (t) => {
@@ -911,6 +984,70 @@ export const App: React.FC = () => {
           : m
       ),
     }));
+  };
+
+  const handleStartPrepSprint = async (topic?: string) => {
+    setDrawerOpen(false);
+    setScreen('chat');
+    const threadId = activeThread.id;
+
+    if (!topic) {
+      pushMessageToThread(threadId, {
+        role: 'assistant',
+        text: "Let's run a **Prep Sprint**! Pick an application type below (or type `prep sprint for Chevening`) — I'll generate the top missing keys for your **${activeProfile.name}** profile without duplicating anything you already saved:".replace(
+          '${activeProfile.name}',
+          activeProfile.name
+        ),
+        prepSprintPresets: [...PREP_SPRINT_PRESETS],
+      });
+      return;
+    }
+
+    updateThread(threadId, (t) => ({
+      ...t,
+      title: t.title === 'New Chat' ? `Prep Sprint: ${topic.slice(0, 22)}` : t.title,
+      messages: [
+        ...t.messages,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          role: 'user',
+          text: `Prep Sprint: ${topic}`,
+        },
+      ],
+    }));
+
+    setIsThinking(true);
+    try {
+      const sprint = await generatePrepSprintKeys(topic, vault, settings);
+      pushMessageToThread(threadId, {
+        role: 'assistant',
+        text:
+          sprint.fields.length > 0
+            ? `Here are **${sprint.fields.length} high-probability fields** for **${sprint.topic}** not yet in **${activeProfile.name}**! Turn on the **60s Timer** if you want to race — only boxes you fill get saved to My Info.`
+            : `Awesome — your **${activeProfile.name}** profile already has all the key details for **${sprint.topic}**!`,
+        confirmCard:
+          sprint.fields.length > 0
+            ? {
+                mode: 'prep_sprint',
+                isSecure: false,
+                title: `Prep Sprint • ${sprint.topic}`,
+                subtitle: 'Only answered boxes get saved — skipped ones disappear cleanly.',
+                rows: sprint.fields.map((f, idx) => ({
+                  id: `ps-${idx}-${Date.now()}`,
+                  key: f.key,
+                  label: f.label,
+                  value: '',
+                  category: f.category,
+                  placeholder: f.placeholder,
+                  hint: f.hint,
+                })),
+                status: 'pending',
+              }
+            : undefined,
+      });
+    } finally {
+      setIsThinking(false);
+    }
   };
 
   const handleStartFillInChat = async () => {
@@ -1068,7 +1205,13 @@ export const App: React.FC = () => {
   ): SafeVaultSaveResult => {
     const res = safeSaveVaultEntry({ key, label, category, value });
     setVault(res.vault);
+    pushMemoryToast('saved', `Saved "${label}" to My Info`);
     return res;
+  };
+
+  const handleDeleteFromVaultWithToast = (entry: VaultEntry) => {
+    setVault(deleteVaultEntry(entry.key));
+    pushMemoryToast('deleted', `Removed "${entry.label}" from My Info`, entry);
   };
 
   const handleResolveVaultConflict = (existingKey: string, datedKey: string, newValue: string) => {
@@ -1083,13 +1226,13 @@ export const App: React.FC = () => {
   const handleWipeAll = () => {
     wipeVaultAndSettings();
     clearThreads();
-    const freshSeed = createSeedThread();
+    const freshBlank = createBlankThread();
     setProfiles(loadProfiles());
     setActiveProfileIdState(DEFAULT_PROFILE_ID);
     setVault(DEFAULT_VAULT_ENTRIES);
     setSettings(DEFAULT_SETTINGS);
-    setThreads([freshSeed]);
-    setActiveThreadId(freshSeed.id);
+    setThreads([freshBlank]);
+    setActiveThreadId(freshBlank.id);
     setScreen('chat');
   };
 
@@ -1156,7 +1299,7 @@ export const App: React.FC = () => {
           )}
 
           <div className="top-bar-center">
-            <span className="brand-title">FormBuddy</span>
+            <span className="brand-title">RapidFill</span>
             <div className="profile-switcher-wrap">
               <button
                 type="button"
@@ -1306,6 +1449,10 @@ export const App: React.FC = () => {
           onParseSecureText={handleParseSecureText}
           onStartFillInChat={() => void handleStartFillInChat()}
           hasCustomVault={hasUserCustomizedVault()}
+          activeProfileName={activeProfile.name}
+          isDefaultProfile={activeProfile.id === DEFAULT_PROFILE_ID}
+          onOpenTutorial={() => setTutorialOpen(true)}
+          onStartPrepSprint={(topic) => void handleStartPrepSprint(topic)}
           onOpenMyInfo={() => {
             setReturnToFormFromInfo(false);
             setScreen('my_info');
@@ -1340,6 +1487,7 @@ export const App: React.FC = () => {
             }
             onSaveToMyInfo={handleSaveToMyInfo}
             onResolveVaultConflict={handleResolveVaultConflict}
+            onDeleteFromMyInfo={handleDeleteFromVaultWithToast}
             onOpenMyInfo={() => {
               setIsFormFullScreen(false);
               setReturnToFormFromInfo(true);
@@ -1381,6 +1529,13 @@ export const App: React.FC = () => {
           entries={vault}
           onUpsert={(entry) => setVault(upsertVaultEntry(entry))}
           onDelete={(key) => setVault(deleteVaultEntry(key))}
+          onSyncImported={() => {
+            setProfiles(loadProfiles());
+            const nextId = getActiveProfileId();
+            setActiveProfileIdState(nextId);
+            setVault(loadVault(nextId));
+          }}
+          onNotifyMemory={pushMemoryToast}
           onAddByChatting={() => {
             setReturnToFormFromInfo(false);
             setScreen('chat');
@@ -1464,6 +1619,27 @@ export const App: React.FC = () => {
 
             <button
               type="button"
+              className="drawer-item"
+              onClick={() => {
+                setDrawerOpen(false);
+                setTutorialOpen(true);
+              }}
+            >
+              <Sparkles size={18} />
+              <span>Quick Tour</span>
+            </button>
+
+            <button
+              type="button"
+              className="drawer-item"
+              onClick={() => void handleStartPrepSprint()}
+            >
+              <Timer size={18} />
+              <span>Prep Sprint</span>
+            </button>
+
+            <button
+              type="button"
               className={`drawer-item ${screen === 'my_info' ? 'active' : ''}`}
               onClick={() => {
                 setScreen('my_info');
@@ -1494,6 +1670,32 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      {tutorialOpen && (
+        <PipTutorialOverlay
+          onClose={() => setTutorialOpen(false)}
+          onStartSetup={() => {
+            setTutorialOpen(false);
+            setScreen('chat');
+            pushMessageToThread(activeThread.id, {
+              role: 'assistant',
+              text: "Awesome! Tell me about yourself in **one quick message** (name, email, school, major, GPA — or paste your CV/bio) and I'll organize it into a review card before saving.\n\n> *Tip: For private info like cards or passport numbers, tap **🔒** in the bar below.*",
+            });
+          }}
+          onTryDemo={() => {
+            setTutorialOpen(false);
+            setScreen('chat');
+            void handleSendMessage('https://innovators.org/fellowship');
+          }}
+        />
+      )}
+      <MemoryToast
+        toast={memoryToast}
+        onDismiss={() => setMemoryToast(null)}
+        onUndo={(entry) => {
+          setVault(upsertVaultEntry(entry));
+          pushMemoryToast('saved', `Restored "${entry.label}" to My Info`);
+        }}
+      />
     </div>
   );
 };

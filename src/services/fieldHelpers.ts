@@ -1,4 +1,4 @@
-import type { ScrapedField } from '../types/copilot';
+import type { ScrapedField, VaultEntry } from '../types/copilot';
 
 const COUNTRY_NAME_TO_ISO2: Record<string, string> = {
   'united states': 'US',
@@ -185,16 +185,34 @@ export function resolveOptionValue(
   );
   if (exact) return exact.value;
 
-  // 2. Country / US State ISO2 alias match (both directions)
+  // 2. Country / US State ISO2 alias match (BOTH directions: "United States" <-> "US", "California" <-> "CA")
+  const candidateTokens = new Set<string>([lower]);
   const isoCountry = COUNTRY_NAME_TO_ISO2[lower]?.toLowerCase();
   const isoState = US_STATE_TO_CODE[lower]?.toLowerCase();
-  if (isoCountry || isoState) {
-    const code = isoCountry || isoState!;
-    const byCode = options.find(
-      (o) => o.value.trim().toLowerCase() === code || o.label.trim().toLowerCase() === code
-    );
-    if (byCode) return byCode.value;
+  if (isoCountry) candidateTokens.add(isoCountry);
+  if (isoState) candidateTokens.add(isoState);
+
+  for (const [name, code] of Object.entries(COUNTRY_NAME_TO_ISO2)) {
+    const c = code.toLowerCase();
+    if (lower === c || isoCountry === c) {
+      candidateTokens.add(name);
+      candidateTokens.add(c);
+    }
   }
+  for (const [name, code] of Object.entries(US_STATE_TO_CODE)) {
+    const c = code.toLowerCase();
+    if (lower === c || isoState === c) {
+      candidateTokens.add(name);
+      candidateTokens.add(c);
+    }
+  }
+
+  const byAlias = options.find((o) => {
+    const ov = o.value.trim().toLowerCase();
+    const ol = o.label.trim().toLowerCase();
+    return (ov !== '' && candidateTokens.has(ov)) || (ol !== '' && candidateTokens.has(ol));
+  });
+  if (byAlias) return byAlias.value;
 
   // 3. Starts-with or contains match (ignoring placeholder options like "Select...")
   const realOptions = options.filter(
@@ -339,4 +357,100 @@ export function getFieldGuidance(field: ScrapedField): FieldGuidance {
     explanation: `Enter your ${field.label.toLowerCase()} — or ask FormFilla below for help.`,
     example: `Your ${field.label.toLowerCase()}`,
   };
+}
+
+/**
+ * Smart default for the "Remember this detail" checkbox:
+ * - ON for genuinely reusable personal/academic/professional profile fields
+ * - OFF for one-off, transactional, sensitive, or essay fields
+ */
+export function shouldRememberFieldByDefault(field?: ScrapedField | null): boolean {
+  if (!field) return false;
+  if (field.type === 'submit' || field.type === 'checkbox' || field.type === 'checkbox_group' || field.tagName === 'textarea') {
+    return false;
+  }
+  const meta = `${field.label} ${field.name} ${field.id} ${field.autocomplete || ''}`.toLowerCase();
+  // Never default ON for one-off, transactional, or sensitive fields
+  if (
+    /\b(promo|coupon|discount|voucher|pizza|topping|size|delivery|instruction|comment|message|note|why|essay|statement|card|credit|debit|cvv|cvc|expir|password|passcode|pin|ssn|otp|captcha|agree|terms|privacy|same.?address|save.?info)\b/i.test(
+      meta
+    )
+  ) {
+    return false;
+  }
+  // Default ON for reusable identity / contact / academic / address fields
+  return /\b(name|email|mail|phone|mobile|tel|address|street|city|town|state|province|zip|postal|country|university|college|school|institution|major|degree|gpa|cgpa|graduat|linkedin|github|portfolio|website|username|dob|birth|nationality|gender)\b/i.test(
+    meta
+  );
+}
+
+/**
+ * Picks up to `max` non-sensitive saved My Info entries that are most relevant
+ * to the active form field so users get 1-tap viewable suggestion chips.
+ */
+export function getRelevantVaultSuggestions(
+  field: ScrapedField | null | undefined,
+  vault: VaultEntry[],
+  max = 3
+): VaultEntry[] {
+  if (!field || field.type === 'submit' || vault.length === 0) return [];
+
+  const nonSensitive = vault.filter(
+    (e) =>
+      e.category !== 'secure' &&
+      e.value.trim().length > 0 &&
+      e.value.trim().length <= 120
+  );
+  if (nonSensitive.length === 0) return [];
+
+  const fieldText = `${field.label} ${field.name} ${field.id} ${field.placeholder} ${field.autocomplete || ''}`.toLowerCase();
+  const fieldWords = fieldText
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+
+  const scored = nonSensitive.map((entry) => {
+    const entryText = `${entry.label} ${entry.key.replace(/_/g, ' ')}`.toLowerCase();
+    const entryWords = entryText
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+
+    let score = 0;
+    for (const fw of fieldWords) {
+      if (entryWords.some((ew) => ew === fw)) score += 6;
+      else if (entryWords.some((ew) => ew.includes(fw) || fw.includes(ew))) score += 3;
+    }
+
+    // Helpful semantic boosts
+    if ((field.type === 'email' || /email|mail/.test(fieldText)) && /email|mail/.test(entryText)) {
+      score += 12;
+    }
+    if ((field.type === 'tel' || /phone|mobile|tel/.test(fieldText)) && /phone|mobile|tel/.test(entryText)) {
+      score += 12;
+    }
+    if (/zip|postal/.test(fieldText) && /zip|postal/.test(entryText)) score += 12;
+    if (/city|town/.test(fieldText) && /city|town/.test(entryText)) score += 10;
+    if (/state|province|region/.test(fieldText) && /state|province/.test(entryText)) score += 10;
+    if (/country|nation/.test(fieldText) && /country|nation/.test(entryText)) score += 10;
+    if (/address|street/.test(fieldText) && /address|street/.test(entryText)) score += 9;
+    if (/name/.test(fieldText) && /name/.test(entryText)) score += 8;
+    if (/school|univ|college|instit/.test(fieldText) && /school|univ|college|instit/.test(entryText)) {
+      score += 10;
+    }
+    if (/gpa|grade|score/.test(fieldText) && /gpa|grade|score/.test(entryText)) score += 10;
+    if (/major|course|program|field|study/.test(fieldText) && /major|course|program|study/.test(entryText)) {
+      score += 10;
+    }
+    if (/user|handle|nick/.test(fieldText) && /user|name|email/.test(entryText)) score += 4;
+
+    return { entry, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const topMatched = scored.filter((s) => s.score > 0).slice(0, max).map((s) => s.entry);
+  if (topMatched.length > 0) return topMatched;
+
+  // Fallback: surface first 3 handy profile entries (e.g., Full Name, Email, Phone)
+  return nonSensitive.slice(0, max);
 }

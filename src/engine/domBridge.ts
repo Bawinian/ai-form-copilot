@@ -300,20 +300,25 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       : undefined;
     const isCheckable = inputType === 'checkbox' || inputType === 'radio';
 
+    const resolvedLabel = getFieldLabel(el, root);
     fields.push({
       selector: buildUniqueSelector(el, index),
       id: el.id || '',
       name,
       type: inputType,
       tagName,
-      label: getFieldLabel(el, root),
+      label: resolvedLabel,
       placeholder: el.getAttribute('placeholder') || '',
       autocomplete: el.getAttribute('autocomplete') || '',
       maxLength:
         'maxLength' in el && typeof el.maxLength === 'number' && el.maxLength > 0
           ? el.maxLength
           : undefined,
-      required: el.hasAttribute('required'),
+      required:
+        el.hasAttribute('required') ||
+        el.hasAttribute('data-val-required') ||
+        el.getAttribute('aria-required') === 'true' ||
+        /\*\s*$/.test(resolvedLabel),
       currentValue: el.value || '',
       options,
       selectOptions,
@@ -368,11 +373,11 @@ export function injectInputValue(
   element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   value: string,
   isAiGenerated: boolean
-): void {
+): boolean {
   const tag = element.tagName.toUpperCase();
   const inputType = tag === 'INPUT' ? (element as HTMLInputElement).type.toLowerCase() : '';
   if (inputType === 'file') {
-    return;
+    return false;
   }
 
   const view = element.ownerDocument?.defaultView ?? window;
@@ -385,17 +390,30 @@ export function injectInputValue(
     inputEl.dispatchEvent(new view.Event('input', { bubbles: true }));
     inputEl.dispatchEvent(new view.Event('change', { bubbles: true }));
     inputEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
-    return;
+    return true;
   }
 
   let finalValue = value;
+  let matchedSelectIndex = -1;
   if (tag === 'SELECT') {
     const selectEl = element as HTMLSelectElement;
-    const opts = Array.from(selectEl.options).map((o) => ({
+    const rawOptions = Array.from(selectEl.options);
+    const opts = rawOptions.map((o) => ({
       value: o.value,
       label: o.text.trim() || o.value,
     }));
     finalValue = resolveOptionValue(value, opts);
+    const targetLower = finalValue.trim().toLowerCase();
+    matchedSelectIndex = rawOptions.findIndex(
+      (o) =>
+        o.value.trim().toLowerCase() === targetLower ||
+        o.text.trim().toLowerCase() === targetLower
+    );
+    // Never paint a <select> green or blank it out if no real option actually matched!
+    if (matchedSelectIndex < 0 || !rawOptions[matchedSelectIndex].value.trim()) {
+      return false;
+    }
+    finalValue = rawOptions[matchedSelectIndex].value;
   }
 
   const proto =
@@ -406,6 +424,9 @@ export function injectInputValue(
         : view.HTMLInputElement.prototype;
 
   const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  if (tag === 'SELECT' && matchedSelectIndex >= 0) {
+    (element as HTMLSelectElement).selectedIndex = matchedSelectIndex;
+  }
   if (nativeSetter) {
     nativeSetter.call(element, finalValue);
   } else {
@@ -425,6 +446,7 @@ export function injectInputValue(
   element.style.backgroundColor = bgTint;
   element.style.boxShadow = glowRing;
   element.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+  return true;
 }
 
 /**
@@ -495,8 +517,7 @@ export function injectFieldValue(
     field.selector
   );
   if (!el) return false;
-  injectInputValue(el, value, isAiGenerated);
-  return true;
+  return injectInputValue(el, value, isAiGenerated);
 }
 
 export function clearInputValue(
