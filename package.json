@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "build:ext": "vite build --config vite.config.extension.ts && vite build --config vite.config.content.ts",
+    "pack:ext": "pnpm build:ext && node scripts/pack-extension.mjs",
     "preview": "vite preview",
     "cap:sync": "pnpm build && npx cap sync android"
   },

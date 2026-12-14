@@ -7693,3 +7693,23 @@ button:focus:not(:focus-visible),
 .ext-sidepanel-shell .composer-bar input {
   font-size: 14px;
 }
+
+.ext-return-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1.5px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ext-return-tab-btn:hover {
+  background: #d1fae5;
+}

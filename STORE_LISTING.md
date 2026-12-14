@@ -46,6 +46,13 @@ Ready-to-paste submission package for `public/rapidfill-extension-v1.0.0.zip`.
 
 ---
 
-## 3. Store Submission Links
+## 3. Store Submission Links & Assets
+- **Complete Step-by-Step Edge Store & Remote Google VM Guide:** See `EDGE_STORE_AND_VM_GUIDE.md`
+- **Ready-to-Upload Store Graphics (`store-assets/`):**
+  - `store-assets/edge-logo-300x300.png` (`300×300`)
+  - `store-assets/edge-promo-440x280.png` (`440×280`)
+  - `store-assets/screenshot-1-laser-fill-1280x800.png` (`1280×800`)
+  - `store-assets/screenshot-2-chat-and-continue-1280x800.png` (`1280×800`)
+  - `store-assets/screenshot-3-extension-and-mobile-1280x800.png` (`1280×800`)
 - **Microsoft Edge Add-ons (100% FREE):** https://partner.microsoft.com/en-us/dashboard/microsoftedge/overview
 - **Chrome Web Store (\$5 one-time fee):** https://chrome.google.com/webstore/devconsole

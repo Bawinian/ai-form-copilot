@@ -247,6 +247,14 @@ const SidePanelApp: React.FC = () => {
   const [memoryToast, setMemoryToast] = useState<MemoryToastData | null>(null);
   const [stripFilter, setStripFilter] = useState<'all' | 'empty'>('all');
   const [jumperOpen, setJumperOpen] = useState(false);
+  const [linkedTabId, setLinkedTabId] = useState<number | null>(() => {
+    const raw = new URLSearchParams(window.location.search).get('targetTabId');
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  });
+  const linkedTabIdRef = useRef<number | null>(linkedTabId);
+  linkedTabIdRef.current = linkedTabId;
+  const isMobileTabMode = linkedTabId !== null;
   const hasSmartLandedRef = useRef(false);
   const pendingAutoFillTabIdRef = useRef<number | null>(null);
   const handleAutoFillNowRef = useRef<() => Promise<void>>(async () => {});
@@ -293,7 +301,36 @@ const SidePanelApp: React.FC = () => {
   const getActiveTab = async (): Promise<chrome.tabs.Tab | null> => {
     if (!HAS_CHROME_TABS) return null;
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    return tabs[0] ?? null;
+    const current = tabs[0] ?? null;
+    const isSelfExtPage = Boolean(current?.url?.startsWith(chrome.runtime.getURL('')));
+    // In Edge Mobile standalone tab fallback (?targetTabId=<id>), target the linked scholarship tab instead of ourselves!
+    if ((isSelfExtPage || !current) && linkedTabIdRef.current) {
+      try {
+        const linked = await chrome.tabs.get(linkedTabIdRef.current);
+        if (linked?.id) return linked;
+      } catch {
+        setLinkedTabId(null);
+      }
+    }
+    return current;
+  };
+
+  const handleReturnToLinkedTab = async () => {
+    const targetId = linkedTabIdRef.current ?? activeTabIdRef.current;
+    if (!targetId) return;
+    if (!HAS_CHROME_TABS) {
+      setStatusMsg(`Returning to Form Tab #${targetId}…`);
+      return;
+    }
+    try {
+      const targetTab = await chrome.tabs.get(targetId);
+      if (targetTab?.windowId) {
+        await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+      }
+      await chrome.tabs.update(targetId, { active: true });
+    } catch {
+      setStatusMsg('That form tab was closed — open a link from Chat to start again.');
+    }
   };
 
   const getActiveTabId = async (): Promise<number | null> => {
@@ -948,6 +985,9 @@ const SidePanelApp: React.FC = () => {
         );
 
         if (existing?.id) {
+          if (linkedTabIdRef.current !== null) {
+            setLinkedTabId(existing.id);
+          }
           if (existing.windowId) {
             await chrome.windows.update(existing.windowId, { focused: true });
           }
@@ -960,8 +1000,13 @@ const SidePanelApp: React.FC = () => {
         }
 
         const created = await chrome.tabs.create({ url: targetUrl });
-        if (created?.id && autoFill) {
-          pendingAutoFillTabIdRef.current = created.id;
+        if (created?.id) {
+          if (linkedTabIdRef.current !== null) {
+            setLinkedTabId(created.id);
+          }
+          if (autoFill) {
+            pendingAutoFillTabIdRef.current = created.id;
+          }
         }
         setStatusMsg(`Opening ${card.domain} in a real browser tab…`);
       } catch {
@@ -1434,7 +1479,7 @@ const SidePanelApp: React.FC = () => {
         />
       ) : (
         <div className="ext-fill-body">
-          {/* Ultra-Compact 1-Row Active Tab Strip + #N of M Jumper Pill */}
+          {/* Ultra-Compact 1-Row Active Tab Strip + Mobile Fallback Return Pill + #N of M Jumper */}
           <div className="ext-tab-strip">
             <div
               className="ext-tab-pill"
@@ -1448,6 +1493,17 @@ const SidePanelApp: React.FC = () => {
                 </span>
               )}
             </div>
+            {isMobileTabMode && (
+              <button
+                type="button"
+                className="ext-return-tab-btn"
+                title="Switch back to your open form tab to review & submit"
+                onClick={() => void handleReturnToLinkedTab()}
+              >
+                <ExternalLink size={12} />
+                <span>Form Tab</span>
+              </button>
+            )}
             {allFields.length > 0 && (
               <button
                 type="button"
