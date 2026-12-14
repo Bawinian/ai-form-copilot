@@ -7472,12 +7472,55 @@ button:focus:not(:focus-visible),
   border-bottom-color: #047857;
 }
 
+.minimal-owl-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+}
+
 .minimal-owl-thread {
-  flex: 1 1 auto !important;
+  flex: 1 0 auto !important;
   min-height: 0 !important;
-  overflow-y: auto !important;
   padding: 10px 14px !important;
   background: #ffffff;
+}
+
+/* Compact Mode When Phone Keyboard Is Open */
+.workspace-screen.is-keyboard-open .minimal-field-core {
+  padding: 9px 11px 7px;
+  gap: 6px;
+}
+
+.workspace-screen.is-keyboard-open .minimal-control-wrap .mirrored-field-control {
+  min-height: 42px !important;
+  padding: 8px 12px !important;
+}
+
+.workspace-screen.is-keyboard-open .minimal-control-wrap .mirrored-confirm-btn {
+  width: 42px !important;
+  height: 42px !important;
+  min-width: 42px !important;
+}
+
+.workspace-screen.is-keyboard-open .minimal-owl-thread {
+  padding: 6px 12px !important;
+}
+
+.workspace-screen.is-keyboard-open .minimal-owl-dock {
+  padding: 6px 10px !important;
+}
+
+.workspace-screen.is-keyboard-open .owl-ai-composer {
+  padding: 4px 4px 4px 13px;
+}
+
+.workspace-screen.is-keyboard-open .owl-purple-send-btn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
 }
 
 .minimal-chat-bubble {
@@ -7590,4 +7633,63 @@ button:focus:not(:focus-visible),
     padding: 6px 7px;
     font-size: 0.74rem;
   }
+}
+
+/* Extension Full Chat Mode & Screenshot Thumbnails */
+.chat-image-thumb {
+  display: block;
+  width: 100%;
+  max-width: 240px;
+  max-height: 190px;
+  object-fit: cover;
+  border-radius: 12px;
+  margin-bottom: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+}
+
+.ext-back-to-chat-btn {
+  padding: 5px 10px 5px 7px !important;
+  font-size: 0.8rem !important;
+  font-weight: 800 !important;
+  color: #5b21b6 !important;
+  background: #f5f3ff !important;
+  border: 1px solid #ddd6fe !important;
+  border-radius: 999px !important;
+}
+
+.ext-back-to-chat-btn:hover {
+  background: #ede9fe !important;
+}
+
+.ext-form-switch-pill {
+  background: linear-gradient(135deg, #6d28d9, #7c3aed) !important;
+  color: #ffffff !important;
+  border: none !important;
+}
+
+.ext-drawer-panel {
+  width: min(296px, 86vw) !important;
+}
+
+.ext-sidepanel-shell .chat-screen {
+  min-height: 0;
+  flex: 1;
+}
+
+.ext-sidepanel-shell .empty-hero {
+  padding: 18px 14px 20px;
+}
+
+.ext-sidepanel-shell .empty-hero h1 {
+  font-size: 1.35rem;
+}
+
+.ext-sidepanel-shell .composer-bar {
+  padding: 6px 6px 6px 8px;
+  gap: 4px;
+}
+
+.ext-sidepanel-shell .composer-bar input {
+  font-size: 14px;
 }

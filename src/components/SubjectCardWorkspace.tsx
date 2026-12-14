@@ -2654,7 +2654,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                       )}
 
                       {currentField && (
-                        <>
+                        <div className="minimal-owl-scroll-body">
                           {/* Big Child-Friendly Direct Fill Core */}
                           <div
                             key={currentField.selector}
@@ -2875,7 +2875,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                             )}
                             <div ref={fieldChatEndRef} />
                           </div>
-                        </>
+                        </div>
                       )}
                     </>
                   )}

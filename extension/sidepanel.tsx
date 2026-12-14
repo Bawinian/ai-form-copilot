@@ -7,19 +7,26 @@ import {
   Check,
   ChevronDown,
   ExternalLink,
+  FileText,
+  Menu,
+  MessageCircle,
   Plus,
   RefreshCw,
   Share2,
+  SquarePen,
+  Timer,
   Trash2,
   UserRound,
   X,
   Zap,
 } from 'lucide-react';
+import { ChatHome, type ActiveSubjectCard } from '../src/components/ChatHome';
 import { FormFillaMascot, OwlIcon } from '../src/components/FormFillaMascot';
 import { MarkdownMessage } from '../src/components/MarkdownMessage';
 import { MemoryToast, type MemoryToastData } from '../src/components/MemoryToast';
 import { MyInfoView } from '../src/components/MyInfoView';
 import { VaultSuggestionStrip } from '../src/components/VaultSuggestionStrip';
+import { useChatController } from '../src/hooks/useChatController';
 import { chatWithFormFillaField, runLayer2CoPilot } from '../src/services/aiCopilot';
 import {
   formatValueForField,
@@ -29,6 +36,7 @@ import {
 } from '../src/services/fieldHelpers';
 import { copyScholarshipGroupShare } from '../src/services/groupShare';
 import { runLayer1Matcher } from '../src/services/layer1Matcher';
+import { getThreadCardsSorted } from '../src/services/threads';
 import { hydrateFieldMappings, hydrateTokenString } from '../src/services/tokenizer';
 import {
   createProfile,
@@ -37,6 +45,7 @@ import {
   deleteVaultEntry,
   getActiveProfileId,
   getEffectiveApiKey,
+  hasUserCustomizedVault,
   loadProfiles,
   loadSettings,
   loadVault,
@@ -207,7 +216,10 @@ const DEV_PREVIEW_FIELDS: ScrapedField[] = [
 ];
 
 const SidePanelApp: React.FC = () => {
-  const [tab, setTab] = useState<'fill' | 'info'>('fill');
+  const [tab, setTab] = useState<'fill' | 'chat' | 'info'>('fill');
+  const [prevTabBeforeInfo, setPrevTabBeforeInfo] = useState<'fill' | 'chat'>('fill');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [visualViewportHeight, setVisualViewportHeight] = useState<number | null>(null);
   const [profiles, setProfiles] = useState<VaultProfile[]>(() => loadProfiles());
   const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -235,6 +247,26 @@ const SidePanelApp: React.FC = () => {
   const [memoryToast, setMemoryToast] = useState<MemoryToastData | null>(null);
   const [stripFilter, setStripFilter] = useState<'all' | 'empty'>('all');
   const [jumperOpen, setJumperOpen] = useState(false);
+  const hasSmartLandedRef = useRef(false);
+  const pendingAutoFillTabIdRef = useRef<number | null>(null);
+  const handleAutoFillNowRef = useRef<() => Promise<void>>(async () => {});
+
+  // Keep side panel docked cleanly above soft keyboards (e.g. Edge Mobile Android)
+  useEffect(() => {
+    const syncVv = () => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const shrunk = window.innerHeight - vv.height > 120;
+      setVisualViewportHeight(shrunk ? Math.round(vv.height) : null);
+    };
+    syncVv();
+    window.visualViewport?.addEventListener('resize', syncVv);
+    window.addEventListener('resize', syncVv);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', syncVv);
+      window.removeEventListener('resize', syncVv);
+    };
+  }, []);
 
   const pushMemoryToast = useCallback(
     (kind: MemoryToastData['kind'], message: string, undoEntry?: VaultEntry) => {
@@ -402,6 +434,10 @@ const SidePanelApp: React.FC = () => {
         setDuplicateTabs([]);
         setSavedForUrlCount(0);
         setStatusMsg('Switch to a normal website tab (http/https) to fill a form.');
+        if (!hasSmartLandedRef.current) {
+          hasSmartLandedRef.current = true;
+          setTab('chat');
+        }
         return;
       }
 
@@ -416,6 +452,21 @@ const SidePanelApp: React.FC = () => {
         setRememberDetail(shouldRememberFieldByDefault(scraped[0]));
         setStatusMsg(null);
 
+        const fillableLen = scraped.filter((f) => f.type !== 'submit').length;
+        if (!hasSmartLandedRef.current) {
+          hasSmartLandedRef.current = true;
+          if (fillableLen < 2) {
+            setTab('chat');
+          }
+        }
+
+        if (pendingAutoFillTabIdRef.current === activeTab.id && fillableLen > 0) {
+          pendingAutoFillTabIdRef.current = null;
+          window.setTimeout(() => {
+            void handleAutoFillNowRef.current();
+          }, 260);
+        }
+
         void checkDuplicateTabs(activeTab.id, finalUrl);
         const prevSaved = loadUrlSessionMappings(normalizeFormUrl(finalUrl));
         const scrapedSelectors = new Set(scraped.map((f) => f.selector));
@@ -423,7 +474,11 @@ const SidePanelApp: React.FC = () => {
         setSavedForUrlCount(matchingSaved.length);
       } else {
         setAllFields([]);
-        setStatusMsg('Refresh this tab once (F5) so FormBuddy can attach.');
+        setStatusMsg('Refresh this tab once (F5) so RapidFill can attach.');
+        if (!hasSmartLandedRef.current) {
+          hasSmartLandedRef.current = true;
+          setTab('chat');
+        }
       }
     } catch {
       setStatusMsg('Open a normal web page (or refresh it) to start filling.');
@@ -859,6 +914,99 @@ const SidePanelApp: React.FC = () => {
     pushMemoryToast('deleted', `Removed "${entry.label}" from My Info`, entry);
   };
 
+  handleAutoFillNowRef.current = handleAutoFillNow;
+
+  const openFormCardInRealTab = useCallback(
+    async (card: ActiveSubjectCard, autoFill: boolean) => {
+      const targetUrl =
+        card.url ||
+        (card.domain.includes('innovators.org')
+          ? 'https://rapidfill.pages.dev/demo-scholarship.html'
+          : `https://${card.domain}`);
+
+      setTab('fill');
+      setDrawerOpen(false);
+      setJumperOpen(false);
+
+      if (!HAS_CHROME_TABS) {
+        setStatusMsg(
+          autoFill
+            ? `Launching Laser Fill for ${card.domain}…`
+            : `Opened ${card.domain} in active tab.`
+        );
+        if (autoFill) {
+          window.setTimeout(() => void handleAutoFillNowRef.current(), 180);
+        }
+        return;
+      }
+
+      try {
+        const targetNorm = normalizeFormUrl(targetUrl);
+        const openTabs = await chrome.tabs.query({});
+        const existing = openTabs.find(
+          (t) => t.id !== undefined && t.url && normalizeFormUrl(t.url) === targetNorm
+        );
+
+        if (existing?.id) {
+          if (existing.windowId) {
+            await chrome.windows.update(existing.windowId, { focused: true });
+          }
+          await chrome.tabs.update(existing.id, { active: true });
+          if (autoFill) {
+            pendingAutoFillTabIdRef.current = existing.id;
+          }
+          window.setTimeout(() => void scanActivePage(), 220);
+          return;
+        }
+
+        const created = await chrome.tabs.create({ url: targetUrl });
+        if (created?.id && autoFill) {
+          pendingAutoFillTabIdRef.current = created.id;
+        }
+        setStatusMsg(`Opening ${card.domain} in a real browser tab…`);
+      } catch {
+        setStatusMsg(`Could not open ${card.domain} — check browser tab permissions.`);
+      }
+    },
+    [scanActivePage]
+  );
+
+  const chat = useChatController({
+    vault,
+    setVault,
+    settings,
+    activeProfileName: activeProfile.name,
+    pushMemoryToast,
+    onOpenFormCard: (card, autoFill) => {
+      void openFormCardInRealTab(card, autoFill);
+    },
+    onOpenMyInfo: () => {
+      setPrevTabBeforeInfo('chat');
+      setTab('info');
+    },
+    onBeforePrepSprint: () => {
+      setDrawerOpen(false);
+      setTab('chat');
+    },
+  });
+
+  const handleOpenChatFromForm = () => {
+    setJumperOpen(false);
+    if (pageUrl && totalCount > 0) {
+      chat.syncExternalFormCard(
+        {
+          title: pageTitle || hostDomain || 'Current Form',
+          domain: hostDomain || pageTitle,
+          url: pageUrl,
+          filledCount,
+          totalCount,
+        },
+        true
+      );
+    }
+    setTab('chat');
+  };
+
   const renderMirroredControl = () => {
     if (!currentField) return null;
 
@@ -1070,7 +1218,12 @@ const SidePanelApp: React.FC = () => {
   return (
     <div
       className="phone-viewport ext-sidepanel-shell"
-      style={{ maxWidth: '100%', boxShadow: 'none', height: '100vh' }}
+      style={{
+        maxWidth: '100%',
+        boxShadow: 'none',
+        height: visualViewportHeight ? `${visualViewportHeight}px` : '100vh',
+        maxHeight: visualViewportHeight ? `${visualViewportHeight}px` : '100vh',
+      }}
     >
       <header className="top-bar ext-top-bar">
         <div className="top-bar-center">
@@ -1078,17 +1231,33 @@ const SidePanelApp: React.FC = () => {
             <button
               type="button"
               className="browser-back-btn"
-              onClick={() => setTab('fill')}
-              style={{ padding: '4px 9px', fontSize: '0.75rem' }}
+              onClick={() => setTab(prevTabBeforeInfo)}
+              style={{ padding: '4px 9px', fontSize: '0.78rem' }}
             >
-              <ArrowLeft size={14} />
+              <ArrowLeft size={15} />
               <span>Back</span>
             </button>
+          ) : tab === 'chat' ? (
+            <button
+              type="button"
+              className="mini-icon-btn"
+              aria-label="Open chat menu"
+              title="Your Chats & Tools"
+              onClick={() => setDrawerOpen(true)}
+            >
+              <Menu size={19} />
+            </button>
           ) : (
-            <FormFillaMascot
-              size={26}
-              mood={filledCount >= totalCount && totalCount > 0 ? 'celebrate' : 'idle'}
-            />
+            <button
+              type="button"
+              className="browser-back-btn ext-back-to-chat-btn"
+              aria-label="Back to RapidFill Chat"
+              title="Open RapidFill Chat (paste links or screenshots)"
+              onClick={handleOpenChatFromForm}
+            >
+              <ArrowLeft size={15} />
+              <span>Chat</span>
+            </button>
           )}
 
           <div className="profile-switcher-wrap">
@@ -1149,24 +1318,58 @@ const SidePanelApp: React.FC = () => {
         </div>
 
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          {pageUrl && (
-            <button
-              type="button"
-              className="mini-icon-btn"
-              title="Share scholarship link"
-              onClick={() => void handleShareToGroup()}
-            >
-              {shareCopied ? <Check size={14} color="#10b981" /> : <Share2 size={14} />}
-            </button>
+          {tab === 'chat' ? (
+            <>
+              <button
+                type="button"
+                className="mini-icon-btn"
+                aria-label="New chat"
+                title="New chat"
+                onClick={() => {
+                  chat.handleCreateNewChat();
+                  setDrawerOpen(false);
+                }}
+              >
+                <SquarePen size={16} />
+              </button>
+              <button
+                type="button"
+                className="private-pill ext-form-switch-pill"
+                onClick={() => setTab('fill')}
+              >
+                <FileText size={12} />
+                <span>Form →</span>
+              </button>
+            </>
+          ) : (
+            <>
+              {pageUrl && tab === 'fill' && (
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  title="Share scholarship link"
+                  onClick={() => void handleShareToGroup()}
+                >
+                  {shareCopied ? <Check size={14} color="#10b981" /> : <Share2 size={14} />}
+                </button>
+              )}
+              <button
+                type="button"
+                className="private-pill"
+                onClick={() => {
+                  if (tab === 'info') {
+                    setTab(prevTabBeforeInfo);
+                  } else {
+                    setPrevTabBeforeInfo(tab);
+                    setTab('info');
+                  }
+                }}
+              >
+                <UserRound size={12} />
+                <span>{tab === 'info' ? (prevTabBeforeInfo === 'chat' ? 'Chat' : 'Form') : 'My Info'}</span>
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className="private-pill"
-            onClick={() => setTab((t) => (t === 'fill' ? 'info' : 'fill'))}
-          >
-            <UserRound size={12} />
-            <span>{tab === 'fill' ? 'My Info' : 'Form'}</span>
-          </button>
         </div>
       </header>
 
@@ -1175,7 +1378,13 @@ const SidePanelApp: React.FC = () => {
           entries={vault}
           onUpsert={(entry) => setVault(upsertVaultEntry(entry))}
           onDelete={(key) => setVault(deleteVaultEntry(key))}
-          onAddByChatting={() => setTab('fill')}
+          onAddByChatting={() => {
+            setTab('chat');
+            chat.pushMessageToThread(chat.activeThread.id, {
+              role: 'assistant',
+              text: 'Just tell me what to save! For example: "My student ID is 84920" or "My GPA is 4.2".',
+            });
+          }}
           onSyncImported={() => {
             setProfiles(loadProfiles());
             const nextId = getActiveProfileId();
@@ -1183,6 +1392,45 @@ const SidePanelApp: React.FC = () => {
             setVault(loadVault(nextId));
           }}
           onNotifyMemory={pushMemoryToast}
+        />
+      ) : tab === 'chat' ? (
+        <ChatHome
+          messages={chat.activeThread.messages}
+          activeCard={chat.activeThread.activeCard}
+          activeCards={getThreadCardsSorted(chat.activeThread)}
+          draft={chat.activeThread.draft}
+          isThinking={chat.isThinking}
+          pendingSecureLabels={(chat.activeThread.pendingMissingFields ?? [])
+            .filter((f) => f.isSecure)
+            .map((f) => f.label)}
+          pendingNormalFields={(chat.activeThread.pendingMissingFields ?? [])
+            .filter((f) => !f.isSecure)
+            .map((f) => ({ selector: f.selector, label: f.label }))}
+          onDraftChange={(value) =>
+            chat.updateThread(chat.activeThread.id, (t) => ({ ...t, draft: value }))
+          }
+          onSendMessage={(text) => void chat.handleSendMessage(text)}
+          onSubmitSecureEntries={chat.handleSubmitSecureEntries}
+          onSubmitStructuredEntries={chat.handleSubmitStructuredEntries}
+          onOpenSubjectCard={chat.handleOpenSubjectCard}
+          onUploadScreenshot={(file) => void chat.handleUploadScreenshot(file)}
+          onApproveAction={chat.handleApproveAction}
+          onDeclineAction={chat.handleDeclineAction}
+          onConfirmInlineCard={chat.handleConfirmInlineCard}
+          onFillHereInChat={chat.handleFillHereInChat}
+          onDismissInlineCard={chat.handleDismissInlineCard}
+          onPiiIntercept={chat.handlePiiIntercept}
+          onPiiAction={chat.handlePiiAction}
+          onParseSecureText={chat.handleParseSecureText}
+          onStartFillInChat={() => void chat.handleStartFillInChat()}
+          hasCustomVault={hasUserCustomizedVault()}
+          activeProfileName={activeProfile.name}
+          isDefaultProfile={activeProfile.id === DEFAULT_PROFILE_ID}
+          onStartPrepSprint={(topic) => void chat.handleStartPrepSprint(topic)}
+          onOpenMyInfo={() => {
+            setPrevTabBeforeInfo('chat');
+            setTab('info');
+          }}
         />
       ) : (
         <div className="ext-fill-body">
@@ -1378,6 +1626,7 @@ const SidePanelApp: React.FC = () => {
               </div>
             ) : (
               <>
+                <div className="minimal-owl-scroll-body">
                 <div className="minimal-field-core ext-minimal-core">
                   <div className="minimal-field-heading">
                     <span className="minimal-num-badge">#{activeIdx + 1}</span>
@@ -1458,6 +1707,7 @@ const SidePanelApp: React.FC = () => {
                   )}
                   <div ref={fieldChatEndRef} />
                 </div>
+                </div>
 
                 {/* Pinned Bottom Owl AI Chat Bar with Vibrant Purple Owl Send Button */}
                 <div className="formfilla-bottom-dock minimal-owl-dock">
@@ -1496,6 +1746,118 @@ const SidePanelApp: React.FC = () => {
           </div>
         </div>
       )}
+      {drawerOpen && (
+        <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)}>
+          <div className="drawer-panel ext-drawer-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-header">
+              <span className="brand-title">RapidFill</span>
+              <button
+                type="button"
+                className="mini-icon-btn"
+                aria-label="Close menu"
+                onClick={() => setDrawerOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="new-chat-btn"
+              onClick={() => {
+                chat.handleCreateNewChat();
+                setTab('chat');
+                setDrawerOpen(false);
+              }}
+            >
+              <Plus size={16} />
+              <span>New Chat</span>
+            </button>
+
+            <div className="drawer-section-label">Your Chats</div>
+            <div className="drawer-thread-list">
+              {chat.threads.map((thread) => {
+                const isSelected = thread.id === chat.activeThread.id && tab === 'chat';
+                return (
+                  <div
+                    key={thread.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`thread-row ${isSelected ? 'active' : ''}`}
+                    onClick={() => {
+                      chat.handleSelectThread(thread.id);
+                      setTab('chat');
+                      setDrawerOpen(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        chat.handleSelectThread(thread.id);
+                        setTab('chat');
+                        setDrawerOpen(false);
+                      }
+                    }}
+                  >
+                    <MessageCircle size={15} style={{ flexShrink: 0 }} />
+                    <div className="thread-row-text">
+                      <div className="thread-row-title">{thread.title}</div>
+                      {thread.activeCard && (
+                        <div className="thread-row-sub">
+                          {thread.activeCard.filledCount}/{thread.activeCard.totalCount} filled
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      aria-label={`Delete ${thread.title}`}
+                      onClick={(e) => chat.handleDeleteThread(thread.id, e)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="drawer-divider" />
+
+            <button
+              type="button"
+              className="drawer-item"
+              onClick={() => {
+                setDrawerOpen(false);
+                setTab('fill');
+              }}
+            >
+              <FileText size={17} />
+              <span>Form Helper (Active Tab)</span>
+            </button>
+
+            <button
+              type="button"
+              className="drawer-item"
+              onClick={() => void chat.handleStartPrepSprint()}
+            >
+              <Timer size={17} />
+              <span>Prep Sprint</span>
+            </button>
+
+            <button
+              type="button"
+              className="drawer-item"
+              onClick={() => {
+                setPrevTabBeforeInfo('chat');
+                setTab('info');
+                setDrawerOpen(false);
+              }}
+            >
+              <UserRound size={17} />
+              <span>My Info &amp; Sync</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <MemoryToast
         toast={memoryToast}
         onDismiss={() => setMemoryToast(null)}

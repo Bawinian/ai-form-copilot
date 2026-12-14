@@ -52,6 +52,7 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  imagePreviewUrl?: string;
   linkPreview?: {
     title: string;
     domain: string;
@@ -470,8 +471,25 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
     );
   }, [activeCards, activeCard]);
 
+  const handleClipboardImagePaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          hapticSnap();
+          onUploadScreenshot(file);
+          return;
+        }
+      }
+    }
+  };
+
   return (
-    <div className="chat-screen screen-enter">
+    <div className="chat-screen screen-enter" onPaste={handleClipboardImagePaste}>
       {/* High-Contrast Scrollable Multi-Application "Continue with ..." Strip (Sorted by Last Opened) */}
       {sortedContinueCards.length > 0 && (
         <div
@@ -725,7 +743,16 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
                     }
                   />
                 ) : (
-                  <div style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{msg.text}</div>
+                  <>
+                    {msg.imagePreviewUrl && (
+                      <img
+                        src={msg.imagePreviewUrl}
+                        alt="Uploaded screenshot preview"
+                        className="chat-image-thumb"
+                      />
+                    )}
+                    <div style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{msg.text}</div>
+                  </>
                 )}
 
                 {isPostTextReady && (
@@ -1380,7 +1407,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
               onBlur={() => {
                 if (localDraft !== draft) onDraftChange(localDraft);
               }}
-              placeholder="Paste link, reply with numbers, or type..."
+              placeholder="Paste link, screenshot (Ctrl+V), or type..."
             />
             <button
               type="button"
