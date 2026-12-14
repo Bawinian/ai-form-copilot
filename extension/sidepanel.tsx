@@ -6,21 +6,16 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
-  Eye,
   Plus,
   RefreshCw,
-  Send,
   Share2,
-  Sparkles,
   Trash2,
   UserRound,
   X,
   Zap,
 } from 'lucide-react';
-import { FormFillaMascot } from '../src/components/FormFillaMascot';
+import { FormFillaMascot, OwlIcon } from '../src/components/FormFillaMascot';
 import { MarkdownMessage } from '../src/components/MarkdownMessage';
 import { MemoryToast, type MemoryToastData } from '../src/components/MemoryToast';
 import { MyInfoView } from '../src/components/MyInfoView';
@@ -28,7 +23,6 @@ import { VaultSuggestionStrip } from '../src/components/VaultSuggestionStrip';
 import { chatWithFormFillaField, runLayer2CoPilot } from '../src/services/aiCopilot';
 import {
   formatValueForField,
-  getFieldGuidance,
   getRelevantVaultSuggestions,
   resolveOptionValue,
   shouldRememberFieldByDefault,
@@ -235,12 +229,12 @@ const SidePanelApp: React.FC = () => {
   const [isScanning, setIsScanning] = useState(false);
   const [isAskingAi, setIsAskingAi] = useState(false);
   const [askText, setAskText] = useState('');
-  const [askPulse, setAskPulse] = useState(false);
   const [fieldChats, setFieldChats] = useState<Record<string, FieldChatMsg[]>>({});
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
   const [memoryToast, setMemoryToast] = useState<MemoryToastData | null>(null);
   const [stripFilter, setStripFilter] = useState<'all' | 'empty'>('all');
+  const [jumperOpen, setJumperOpen] = useState(false);
 
   const pushMemoryToast = useCallback(
     (kind: MemoryToastData['kind'], message: string, undoEntry?: VaultEntry) => {
@@ -828,7 +822,6 @@ const SidePanelApp: React.FC = () => {
     : currentMapping.is_ai_generated
       ? 'ai'
       : 'vault';
-  const guidance = currentField ? getFieldGuidance(currentField) : null;
   const hostDomain = pageUrl ? pageUrl.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0] : '';
   const vaultChips = useMemo(
     () => getRelevantVaultSuggestions(currentField, vault, 6),
@@ -1193,7 +1186,7 @@ const SidePanelApp: React.FC = () => {
         />
       ) : (
         <div className="ext-fill-body">
-          {/* Ultra-Compact 1-Row Active Tab Strip */}
+          {/* Ultra-Compact 1-Row Active Tab Strip + #N of M Jumper Pill */}
           <div className="ext-tab-strip">
             <div
               className="ext-tab-pill"
@@ -1207,6 +1200,19 @@ const SidePanelApp: React.FC = () => {
                 </span>
               )}
             </div>
+            {allFields.length > 0 && (
+              <button
+                type="button"
+                className={`field-jumper-pill ext-jumper-pill ${jumperOpen ? 'open' : ''}`}
+                aria-expanded={jumperOpen}
+                onClick={() => setJumperOpen((v) => !v)}
+              >
+                <span>
+                  #{activeIdx + 1} of {allFields.length}
+                </span>
+                <ChevronDown size={13} />
+              </button>
+            )}
             <button
               type="button"
               className="ext-mini-rescan"
@@ -1217,6 +1223,68 @@ const SidePanelApp: React.FC = () => {
               <RefreshCw size={13} />
             </button>
           </div>
+
+          {jumperOpen && allFields.length > 0 && (
+            <>
+              <div className="field-jumper-backdrop" onClick={() => setJumperOpen(false)} />
+              <div className="field-jumper-popover ext-jumper-popover" role="dialog" aria-label="Jump to form box">
+                <div className="field-jumper-head">
+                  <div className="strip-filter-toggle" role="tablist" aria-label="Filter boxes">
+                    <button
+                      type="button"
+                      className={`strip-filter-btn ${stripFilter === 'all' ? 'active' : ''}`}
+                      onClick={() => setStripFilter('all')}
+                    >
+                      All ({allFields.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`strip-filter-btn ${emptyCount > 0 ? 'has-left' : ''} ${
+                        stripFilter === 'empty' ? 'active' : ''
+                      }`}
+                      onClick={() => setStripFilter('empty')}
+                    >
+                      Left ({emptyCount})
+                    </button>
+                  </div>
+                </div>
+                <div className="field-jumper-grid">
+                  {allFields.map((f, idx) => {
+                    const m = mappingBySelector.get(f.selector);
+                    const isSubmit = f.type === 'submit';
+                    if (stripFilter === 'empty' && (Boolean(m) || isSubmit) && idx !== activeIdx) {
+                      return null;
+                    }
+                    const cls =
+                      idx === activeIdx
+                        ? 'active'
+                        : isSubmit
+                          ? 'vault'
+                          : !m
+                            ? ''
+                            : m.is_ai_generated
+                              ? 'ai'
+                              : 'vault';
+                    return (
+                      <button
+                        key={f.selector}
+                        type="button"
+                        className={`number-bubble-pill ${cls}`}
+                        title={f.label}
+                        onClick={() => {
+                          selectField(idx);
+                          setJumperOpen(false);
+                        }}
+                      >
+                        <span>{isSubmit ? `#${idx + 1} Submit` : `#${idx + 1}`}</span>
+                        {!isSubmit && m ? <Check size={11} /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Primary Hero CTA: ⚡ Laser Fill */}
           <button
@@ -1298,108 +1366,81 @@ const SidePanelApp: React.FC = () => {
             </div>
           )}
 
-          {/* Unified FormFilla Card (Pinned Question + Persistent Compact Chips + Scrollable Chat + Pinned Bottom Dock) */}
-          <div className="question-story-card ext-story-card">
+          {/* Ultra-Simple Big-Text Owl Helper Card (100% Parity with Web App!) */}
+          <div className="question-story-card ext-story-card minimal-owl-card">
             {!currentField ? (
-              <div style={{ textAlign: 'center', padding: '24px 12px', color: '#64748b' }}>
-                <FormFillaMascot size={50} mood="idle" />
-                <p
-                  style={{
-                    fontWeight: 700,
-                    color: '#0f172a',
-                    margin: '8px 0 4px',
-                    fontSize: '0.86rem',
-                  }}
-                >
-                  No form boxes found yet
-                </p>
-                <p style={{ fontSize: '0.76rem', margin: 0 }}>
+              <div className="minimal-empty-state">
+                <FormFillaMascot size={54} mood="idle" />
+                <p className="minimal-empty-title">No form boxes found yet</p>
+                <p className="minimal-empty-sub">
                   Open any scholarship, checkout, or registration form and tap Rescan.
                 </p>
               </div>
             ) : (
               <>
-                <div className="pinned-question-zone">
-                  <div className="question-speech-box ext-question-box">
-                    <div className="question-speech-title">
-                      <FormFillaMascot size={22} mood={isAskingAi ? 'thinking' : 'idle'} />
-                      <span className="q-num-circle">#{activeIdx + 1}</span>
-                      <span className="q-label-text">{currentField.label}</span>
-                      {currentStatusClass !== 'empty' && (
-                        <span
-                          className={`mirrored-status-tag ${currentStatusClass}`}
-                          style={{ marginLeft: 'auto' }}
-                        >
-                          {currentStatusClass === 'vault' ? 'Filled ✓' : 'AI'}
-                        </span>
-                      )}
-                    </div>
-                    {guidance && <div className="ext-guidance-line">{guidance.explanation}</div>}
-                    <div className="mirrored-field-box">{renderMirroredControl()}</div>
-
-                    {currentField.type !== 'submit' && (
-                      <label className="ext-remember-row">
-                        <input
-                          type="checkbox"
-                          checked={rememberDetail}
-                          onChange={(e) => setRememberDetail(e.target.checked)}
-                        />
-                        <span>Remember this detail</span>
-                      </label>
+                <div className="minimal-field-core ext-minimal-core">
+                  <div className="minimal-field-heading">
+                    <span className="minimal-num-badge">#{activeIdx + 1}</span>
+                    <h2 className="minimal-field-title">{currentField.label}</h2>
+                    {currentStatusClass !== 'empty' && (
+                      <span className={`mirrored-status-tag ${currentStatusClass}`}>
+                        {currentStatusClass === 'vault' ? 'Filled ✓' : 'AI'}
+                      </span>
                     )}
                   </div>
-                </div>
 
-                {/* Persistent Compact Action Chips + Viewable Vault Key Suggestion Chips (NEVER disappear!) */}
-                {currentField.type !== 'submit' && (
-                  <div className="compact-chip-bar">
-                    <div className="compact-chip-row">
-                      <button
-                        type="button"
-                        className="compact-chip primary"
-                        disabled={isAskingAi}
-                        onClick={() => void sendFieldChat('Suggest the best answer for this box')}
-                      >
-                        <Sparkles size={11} />
-                        <span>AI suggest</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="compact-chip"
-                        disabled={isAskingAi}
-                        onClick={() =>
-                          void sendFieldChat('Explain what this box is asking for simply')
-                        }
-                      >
-                        <span>Explain</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="compact-chip ask"
-                        onClick={() => {
-                          setAskPulse(true);
-                          askInputRef.current?.focus();
-                          window.setTimeout(() => setAskPulse(false), 700);
-                        }}
-                      >
-                        <Send size={10} />
-                        <span>Ask AI</span>
-                      </button>
-                    </div>
+                  <div className="minimal-control-wrap">{renderMirroredControl()}</div>
 
+                  {currentField.type !== 'submit' && (
+                    <label className="minimal-remember-check">
+                      <input
+                        type="checkbox"
+                        checked={rememberDetail}
+                        onChange={(e) => setRememberDetail(e.target.checked)}
+                      />
+                      <span>Remember this</span>
+                    </label>
+                  )}
+
+                  {currentField.type !== 'submit' && (
                     <VaultSuggestionStrip
                       suggestions={vaultChips}
                       onPickValue={(entry) => void commitValueToActive(entry.value, false, false)}
                       onDeleteFromMemory={handleDeleteVaultChip}
                     />
-                  </div>
-                )}
+                  )}
 
-                {/* Internally Scrollable Per-Field AI Mini-Chat (NEVER pushes down bottom dock!) */}
-                <div className="field-chat-thread ext-chat-scroll">
+                  <div className="minimal-nav-row">
+                    <button
+                      type="button"
+                      className="minimal-nav-back"
+                      onClick={() => selectField(activeIdx - 1)}
+                    >
+                      <ArrowLeft size={15} />
+                      <span>Back</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="minimal-nav-next"
+                      onClick={() => void handleConfirmAndNext()}
+                    >
+                      <span>{emptyCount > 0 ? 'Next empty' : 'Next'}</span>
+                      <ArrowRight size={15} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Airy Middle Owl AI Reply Thread */}
+                <div className="field-chat-thread ext-chat-scroll minimal-owl-thread">
                   {activeFieldMessages.map((m) => (
                     <div key={m.id} className={`field-chat-msg ${m.role}`}>
-                      <div className="field-chat-bubble">
+                      <div className="field-chat-bubble minimal-chat-bubble">
+                        {m.role === 'assistant' && (
+                          <div className="field-chat-sender">
+                            <FormFillaMascot size={20} mood={isAskingAi ? 'thinking' : 'idle'} />
+                            <span>RapidFill Owl</span>
+                          </div>
+                        )}
                         {m.role === 'assistant' ? (
                           <MarkdownMessage content={m.text} streamKey={m.id} />
                         ) : (
@@ -1410,122 +1451,23 @@ const SidePanelApp: React.FC = () => {
                   ))}
                   {isAskingAi && (
                     <div className="field-chat-msg assistant">
-                      <div className="field-chat-bubble thinking">FormFilla is thinking…</div>
+                      <div className="field-chat-bubble thinking minimal-chat-bubble">
+                        RapidFill Owl is thinking…
+                      </div>
                     </div>
                   )}
                   <div ref={fieldChatEndRef} />
                 </div>
 
-                {/* Compact Nav Row: ← Back + Show + Next / Skip → */}
-                <div className="ext-nav-row">
-                  <button
-                    type="button"
-                    className="ic-secondary-btn ext-nav-btn"
-                    onClick={() => selectField(activeIdx - 1)}
-                  >
-                    <ArrowLeft size={13} />
-                    <span>Back</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ic-secondary-btn ext-nav-btn"
-                    title="Scroll & spotlight this box on the webpage"
-                    onClick={() => selectField(activeIdx)}
-                  >
-                    <Eye size={13} />
-                    <span>Show</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="laser-fill-primary-btn ext-nav-next"
-                    onClick={() => void handleConfirmAndNext()}
-                  >
-                    <span>Next / Skip</span>
-                    <ArrowRight size={13} />
-                  </button>
-                </div>
-
-                {/* Pinned Bottom Dock: #1..#N Strip (with All / Left filter) + Ask AI Bar */}
-                <div className="formfilla-bottom-dock">
-                  <div className="number-strip-bar bottom-strip">
-                    <div className="strip-filter-toggle" role="tablist" aria-label="Filter boxes">
-                      <button
-                        type="button"
-                        className={`strip-filter-btn ${stripFilter === 'all' ? 'active' : ''}`}
-                        onClick={() => setStripFilter('all')}
-                      >
-                        All
-                      </button>
-                      <button
-                        type="button"
-                        className={`strip-filter-btn ${emptyCount > 0 ? 'has-left' : ''} ${stripFilter === 'empty' ? 'active' : ''}`}
-                        onClick={() => setStripFilter('empty')}
-                      >
-                        Left ({emptyCount})
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      className="num-nav-btn"
-                      aria-label="Previous box"
-                      onClick={() => selectField(activeIdx - 1)}
-                    >
-                      <ChevronLeft size={14} />
-                    </button>
-                    <div ref={bubbleStripRef} className="h-scroll-strip" style={{ flex: 1 }}>
-                      {allFields.map((f, idx) => {
-                        const m = mappingBySelector.get(f.selector);
-                        const isSubmit = f.type === 'submit';
-                        if (stripFilter === 'empty' && (Boolean(m) || isSubmit) && idx !== activeIdx) {
-                          return null;
-                        }
-                        const cls =
-                          idx === activeIdx
-                            ? 'active'
-                            : isSubmit
-                              ? 'vault'
-                              : !m
-                                ? ''
-                                : m.is_ai_generated
-                                  ? 'ai'
-                                  : 'vault';
-                        return (
-                          <button
-                            key={f.selector}
-                            ref={(el) => {
-                              bubbleBtnRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            className={`number-bubble-pill ${cls}`}
-                            onClick={() => selectField(idx)}
-                          >
-                            <span>{isSubmit ? `#${idx + 1} Submit` : `#${idx + 1}`}</span>
-                            {!isSubmit && m ? <Check size={11} /> : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <button
-                      type="button"
-                      className="num-nav-btn"
-                      aria-label="Next box"
-                      onClick={() => selectField(findNextEmptyIdx(activeIdx))}
-                    >
-                      <ChevronRight size={14} />
-                    </button>
-                  </div>
-
+                {/* Pinned Bottom Owl AI Chat Bar with Vibrant Purple Owl Send Button */}
+                <div className="formfilla-bottom-dock minimal-owl-dock">
                   <form
-                    className={`ask-formfilla-bar embedded ${isAskingAi ? 'is-thinking-aura' : ''} ${askPulse ? 'is-focus-pulse' : ''}`}
+                    className={`owl-ai-composer ${isAskingAi ? 'is-thinking-aura' : ''}`}
                     onSubmit={(e) => {
                       e.preventDefault();
                       void sendFieldChat(askText);
                     }}
                   >
-                    <span className="ask-formfilla-badge">
-                      <Sparkles size={11} />
-                      <span>Ask AI</span>
-                    </span>
                     <input
                       ref={askInputRef}
                       type="text"
@@ -1533,16 +1475,19 @@ const SidePanelApp: React.FC = () => {
                       disabled={isAskingAi}
                       onChange={(e) => setAskText(e.target.value)}
                       placeholder={
-                        isAskingAi ? 'Thinking…' : `Ask AI about #${activeIdx + 1}…`
+                        isAskingAi
+                          ? 'Owl is thinking…'
+                          : `Ask RapidFill Owl about #${activeIdx + 1}…`
                       }
                     />
                     <button
                       type="submit"
-                      className="composer-send-btn ask-send-btn"
+                      className="owl-purple-send-btn"
                       disabled={!askText.trim() || isAskingAi}
-                      aria-label="Ask AI"
+                      aria-label="Ask RapidFill Owl"
+                      title="Ask RapidFill Owl"
                     >
-                      <Send size={14} />
+                      <OwlIcon size={21} color="#FFFFFF" eyeColor="#6D28D9" />
                     </button>
                   </form>
                 </div>

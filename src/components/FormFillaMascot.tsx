@@ -243,3 +243,31 @@ export const FormFillaMascot: React.FC<FormFillaMascotProps> = ({
     </svg>
   );
 };
+
+/**
+ * Crisp friendly Owl glyph for the purple Owl AI Send button & top View Slider.
+ */
+export const OwlIcon: React.FC<{ size?: number; color?: string; eyeColor?: string }> = ({
+  size = 18,
+  color = 'currentColor',
+  eyeColor = '#6D28D9',
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+  >
+    <path
+      d="M4.8 5.8L7.9 8.5C9.1 7.9 10.5 7.5 12 7.5C13.5 7.5 14.9 7.9 16.1 8.5L19.2 5.8L18.5 10.9C19.6 12.1 20.2 13.7 20.2 15.5C20.2 19.4 16.7 22 12 22C7.3 22 3.8 19.4 3.8 15.5C3.8 13.7 4.4 12.1 5.5 10.9L4.8 5.8Z"
+      fill={color}
+    />
+    <circle cx="9.1" cy="13.8" r="2.25" fill={eyeColor} />
+    <circle cx="14.9" cy="13.8" r="2.25" fill={eyeColor} />
+    <circle cx="9.6" cy="13.2" r="0.75" fill={color} />
+    <circle cx="15.4" cy="13.2" r="0.75" fill={color} />
+    <path d="M12 15.8L10.6 17.7H13.4L12 15.8Z" fill="#F59E0B" />
+  </svg>
+);

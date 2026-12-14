@@ -6,16 +6,14 @@ import {
   Bookmark,
   BookUser,
   Check,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
   Eye,
+  FileText,
   Lock,
   Maximize2,
   Minimize2,
-  MoreHorizontal,
   RefreshCw,
   RotateCcw,
-  Send,
   Sparkles,
   X,
   Zap,
@@ -42,7 +40,6 @@ import { chatWithFormFillaField, runLayer2CoPilot } from '../services/aiCopilot'
 import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFeel';
 import {
   formatValueForField,
-  getFieldGuidance,
   getRelevantVaultSuggestions,
   isStrictTemporalValid,
   isTemporalFieldType,
@@ -65,7 +62,7 @@ import type {
   VaultEntry,
 } from '../types/copilot';
 import { DemoPortal } from './DemoPortal';
-import { FormFillaMascot, type MascotMood } from './FormFillaMascot';
+import { FormFillaMascot, OwlIcon, type MascotMood } from './FormFillaMascot';
 import { MarkdownMessage } from './MarkdownMessage';
 import { VaultSuggestionStrip } from './VaultSuggestionStrip';
 
@@ -238,13 +235,14 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const [fieldChats, setFieldChats] = useState<Record<string, FieldChatMessage[]>>({});
 
   const [askText, setAskText] = useState('');
-  const [askPulse, setAskPulse] = useState(false);
   const [detectedApplyUrl, setDetectedApplyUrl] = useState<{ label: string; href: string } | null>(
     null
   );
   const [saveToMyInfo, setSaveToMyInfo] = useState(false);
-  const [showMoreTools, setShowMoreTools] = useState(false);
+  const [jumperOpen, setJumperOpen] = useState(false);
   const [stripFilter, setStripFilter] = useState<'all' | 'empty'>('all');
+  const [visualViewportHeight, setVisualViewportHeight] = useState<number | null>(null);
+  const sliderDragStartXRef = useRef<number | null>(null);
 
   const askInputRef = useRef<HTMLInputElement | null>(null);
   const laserRef = useRef<FormLaserPointer | null>(null);
@@ -280,20 +278,23 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     });
   }, []);
 
-  // Detect soft keyboard / compact vertical viewport so FormFilla un-pins and scrolls freely
+  // Track visualViewport height so Owl AI chat bar floats directly above open phone keyboards
   useEffect(() => {
     const checkViewport = () => {
       const vv = window.visualViewport;
-      const effectiveHeight = vv ? vv.height : window.innerHeight;
-      const shrunkByKeyboard = vv ? window.innerHeight - vv.height > 140 : false;
+      const effectiveHeight = vv ? Math.round(vv.height) : window.innerHeight;
+      const shrunkByKeyboard = vv ? window.innerHeight - vv.height > 120 : false;
       setIsKeyboardOpen(shrunkByKeyboard || effectiveHeight <= 520);
+      setVisualViewportHeight(shrunkByKeyboard ? effectiveHeight : null);
     };
     checkViewport();
     window.addEventListener('resize', checkViewport);
     window.visualViewport?.addEventListener('resize', checkViewport);
+    window.visualViewport?.addEventListener('scroll', checkViewport);
     return () => {
       window.removeEventListener('resize', checkViewport);
       window.visualViewport?.removeEventListener('resize', checkViewport);
+      window.visualViewport?.removeEventListener('scroll', checkViewport);
     };
   }, []);
 
@@ -1052,7 +1053,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     }
     setFocusedSelector(null);
     focusedSelectorRef.current = null;
-    setShowMoreTools(false);
+    setJumperOpen(false);
     setActivePane('assistant');
   };
 
@@ -1505,18 +1506,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     window.setTimeout(() => setToastMsg(null), 2800);
   };
 
-  const showActiveFieldOnForm = () => {
-    switchPane('form');
-    const field = allFields[activeIdx];
-    const root = getFormRoot();
-    if (field && root) {
-      window.setTimeout(() => {
-        scrollAndHighlightField(root, field.selector);
-        refreshBadges(root, allFields, appliedMappings, field.selector);
-      }, 180);
-    }
-  };
-
   const goToSubmitButton = () => {
     switchPane('form');
     const root = getFormRoot();
@@ -1680,9 +1669,6 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const remainingCount = requiredRemainingFields.length;
   const currentField = allFields[activeIdx] ?? null;
   const currentMapping = currentField ? mappingBySelector.get(currentField.selector) : undefined;
-  const prevField = activeIdx > 0 ? allFields[activeIdx - 1] : null;
-  const nextField = activeIdx + 1 < allFields.length ? allFields[activeIdx + 1] : null;
-  const guidance = currentField ? getFieldGuidance(currentField) : null;
 
   const mascotMood: MascotMood =
     isAiScanning || isAskingAi
@@ -1879,7 +1865,7 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             onClick={() => void sendFieldChat('Draft a warm 2-sentence answer using my background')}
           >
             <Sparkles size={12} />
-            <span>Draft with FormFilla</span>
+            <span>Draft with RapidFill Owl</span>
           </button>
         </div>
       );
@@ -1961,84 +1947,227 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   };
 
   const isImmersive = fullScreen && activePane === 'form';
-  const hidePagerForKeyboard = isKeyboardOpen && activePane === 'assistant';
+  const hideBottomMascot =
+    focusedSelector !== null || isKeyboardOpen || activePane === 'assistant';
+
+  const handleSliderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    sliderDragStartXRef.current = e.clientX;
+  };
+  const handleSliderPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (sliderDragStartXRef.current === null) return;
+    const dx = e.clientX - sliderDragStartXRef.current;
+    sliderDragStartXRef.current = null;
+    if (Math.abs(dx) > 22) {
+      switchPane(dx > 0 ? 'assistant' : 'form');
+    }
+  };
 
   return (
     <div
-      className={`workspace-screen ${isImmersive ? 'immersive-fullscreen' : ''}`}
-      style={{ padding: isImmersive ? 0 : '4px 0 0', gap: 0 }}
+      className={`workspace-screen ${isImmersive ? 'immersive-fullscreen' : ''} ${
+        isKeyboardOpen ? 'is-keyboard-open' : ''
+      }`}
+      style={{
+        padding: isImmersive ? 0 : '4px 0 0',
+        gap: 0,
+        height: visualViewportHeight ? `${visualViewportHeight}px` : undefined,
+        maxHeight: visualViewportHeight ? `${visualViewportHeight}px` : undefined,
+      }}
     >
-      {/* Unified Single In-App Browser Bar (Replaces redundant double top bar) */}
-      {!isImmersive && !hidePagerForKeyboard && (
-        <div className="unified-browser-bar">
+      {/* Unified Top Bar with Tactile [ Form | Owl Helper ] Slider + Compact #N of M Jumper */}
+      {!isImmersive && (
+        <div className={`unified-browser-bar ${isKeyboardOpen ? 'is-compact' : ''}`}>
           <button
             type="button"
             className="browser-back-btn"
             aria-label="Back to chat"
             onClick={() => {
+              setJumperOpen(false);
               onFullScreenChange(false);
               onExitToChat?.();
             }}
           >
             <ArrowLeft size={17} />
-            <span>Chat</span>
+            <span className="browser-back-label">Chat</span>
           </button>
 
-          <div className="browser-address-pill" title={domain}>
-            <Lock size={12} style={{ flexShrink: 0, color: '#10b981' }} />
-            <span className="browser-domain-text">{domain}</span>
-            {isLiveUrl && (
-              <>
-                <button
-                  type="button"
-                  className="browser-mini-btn"
-                  title="Zoom page (100% / 75% / 50%)"
-                  onClick={() => setPageZoom((z) => (z === 1 ? 0.75 : z === 0.75 ? 0.5 : 1))}
-                >
-                  {Math.round(pageZoom * 100)}%
-                </button>
-                <button
-                  type="button"
-                  className="browser-mini-btn"
-                  title="Rescan form"
-                  onClick={() => {
-                    const root = getFormRoot();
-                    if (root) passiveScanRoot(root);
-                  }}
-                >
-                  <RefreshCw size={13} />
-                </button>
-              </>
-            )}
+          {/* Tactile 2-Way Sliding Pill: [ Form | Owl Helper ] */}
+          <div
+            className={`view-slider-control ${activePane === 'assistant' ? 'is-helper' : 'is-form'}`}
+            role="tablist"
+            aria-label="Switch between Form and Owl Helper"
+            onPointerDown={handleSliderPointerDown}
+            onPointerUp={handleSliderPointerUp}
+          >
+            <span className="view-slider-thumb" aria-hidden="true" />
             <button
               type="button"
-              className="browser-mini-btn"
-              title={expanded ? 'Exit full screen' : 'Full screen'}
-              onClick={() => onFullScreenChange(!expanded)}
+              role="tab"
+              aria-selected={activePane === 'form'}
+              className={`view-slider-tab ${activePane === 'form' ? 'active' : ''}`}
+              data-haptic="custom"
+              onClick={() => {
+                setJumperOpen(false);
+                switchPane('form');
+              }}
             >
-              {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              <FileText size={14} />
+              <span>Form</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activePane === 'assistant'}
+              className={`view-slider-tab ${activePane === 'assistant' ? 'active' : ''}`}
+              data-haptic="custom"
+              onClick={() => switchPane('assistant')}
+            >
+              <OwlIcon
+                size={15}
+                color={activePane === 'assistant' ? '#FFFFFF' : '#6D28D9'}
+                eyeColor={activePane === 'assistant' ? '#6D28D9' : '#FFFFFF'}
+              />
+              <span>Owl Helper</span>
             </button>
           </div>
 
-          <button
-            type="button"
-            className={`browser-formfilla-toggle ${activePane === 'assistant' ? 'is-open' : ''}`}
-            data-haptic="custom"
-            onClick={() => switchPane(activePane === 'assistant' ? 'form' : 'assistant')}
-          >
-            <Sparkles size={14} />
-            <span>
-              {activePane === 'assistant'
-                ? `Form (${filledCount}/${totalFields})`
-                : remainingCount > 0
-                  ? `FormFilla (${remainingCount})`
-                  : 'FormFilla'}
-            </span>
-          </button>
+          <div className="unified-bar-right">
+            {activePane === 'assistant' && totalFields > 0 ? (
+              <div className="field-jumper-wrap">
+                <button
+                  type="button"
+                  className={`field-jumper-pill ${jumperOpen ? 'open' : ''}`}
+                  aria-expanded={jumperOpen}
+                  onClick={() => {
+                    hapticSnap();
+                    setJumperOpen((v) => !v);
+                  }}
+                >
+                  <span>
+                    #{activeIdx + 1} of {allFields.length}
+                  </span>
+                  <ChevronDown size={14} />
+                </button>
+              </div>
+            ) : (
+              <div className="unified-form-tools">
+                {isLiveUrl && (
+                  <button
+                    type="button"
+                    className="browser-mini-btn"
+                    title="Zoom page (100% / 75% / 50%)"
+                    onClick={() => setPageZoom((z) => (z === 1 ? 0.75 : z === 0.75 ? 0.5 : 1))}
+                  >
+                    {Math.round(pageZoom * 100)}%
+                  </button>
+                )}
+                {isLiveUrl && (
+                  <button
+                    type="button"
+                    className="browser-mini-btn"
+                    title="Rescan form"
+                    onClick={() => {
+                      const root = getFormRoot();
+                      if (root) passiveScanRoot(root);
+                    }}
+                  >
+                    <RefreshCw size={14} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="browser-mini-btn"
+                  title={expanded ? 'Exit full screen' : 'Full screen'}
+                  onClick={() => onFullScreenChange(!expanded)}
+                >
+                  {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Horizontal 2-Pane Sliding Viewport (No Fighting Drag-Panning — Crisp Animated Transitions) */}
+      {/* Compact Floating #1..#N Jumper Popover (frees 54px above phone keyboard!) */}
+      {jumperOpen && totalFields > 0 && (
+        <>
+          <div className="field-jumper-backdrop" onClick={() => setJumperOpen(false)} />
+          <div className="field-jumper-popover" role="dialog" aria-label="Jump to form box">
+            <div className="field-jumper-head">
+              <div className="strip-filter-toggle" role="tablist" aria-label="Filter boxes">
+                <button
+                  type="button"
+                  className={`strip-filter-btn ${stripFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setStripFilter('all')}
+                >
+                  All ({allFields.length})
+                </button>
+                <button
+                  type="button"
+                  className={`strip-filter-btn ${remainingCount > 0 ? 'has-left' : ''} ${
+                    stripFilter === 'empty' ? 'active' : ''
+                  }`}
+                  onClick={() => setStripFilter('empty')}
+                >
+                  Left ({remainingCount})
+                </button>
+              </div>
+              <button
+                type="button"
+                className="field-jumper-info-btn"
+                onClick={() => {
+                  setJumperOpen(false);
+                  onOpenMyInfo();
+                }}
+              >
+                <BookUser size={13} />
+                <span>My Info</span>
+              </button>
+            </div>
+
+            <div className="field-jumper-grid">
+              {allFields.map((f, idx) => {
+                const m = mappingBySelector.get(f.selector);
+                const isSubmitStep = f.type === 'submit';
+                if (
+                  stripFilter === 'empty' &&
+                  (Boolean(m) || isSubmitStep) &&
+                  idx !== activeIdx
+                ) {
+                  return null;
+                }
+                const cls =
+                  idx === activeIdx
+                    ? 'active'
+                    : isSubmitStep
+                      ? 'vault'
+                      : !m
+                        ? ''
+                        : m.is_ai_generated
+                          ? 'ai'
+                          : 'vault';
+                return (
+                  <button
+                    key={f.selector}
+                    type="button"
+                    className={`number-bubble-pill ${cls}`}
+                    title={f.label}
+                    onClick={() => {
+                      selectFieldIndex(idx, undefined, undefined, true);
+                      setJumperOpen(false);
+                    }}
+                  >
+                    <span>{isSubmitStep ? `#${idx + 1} Submit` : `#${idx + 1}`}</span>
+                    {!isSubmitStep && m ? <Check size={12} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Spatial Horizontal 2-Pane Sliding Viewport (10% Shrink + Swipe-Left Choreography!) */}
       <div className="horizontal-viewport">
         {toastMsg && (
           <div className="floating-toast">
@@ -2055,11 +2184,16 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
         )}
 
         <div className={`horizontal-track ${activePane === 'assistant' ? 'show-assistant' : ''}`}>
-          {/* ==================== PANE 1: 100% FULL-HEIGHT FORM ==================== */}
+          {/* ==================== PANE 1: 100% FULL-HEIGHT FORM (SHRINKS 10% & GLIDES LEFT!) ==================== */}
           <div
-            className={`horizontal-pane ${activePane === 'form' ? 'is-active-pane' : 'is-inactive-pane'} ${
+            className={`horizontal-pane form-pane ${activePane === 'form' ? 'is-active-pane' : 'is-inactive-pane is-receded-form'} ${
               isImmersive ? 'immersive-pane' : ''
             }`}
+            onClick={() => {
+              if (activePane === 'assistant' && window.innerWidth < 960) {
+                switchPane('form');
+              }
+            }}
           >
             {isImmersive && (
               <div className="fullscreen-floating-bar duo-fs-bar">
@@ -2380,7 +2514,9 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
               return (
                 <div
-                  className={`mascot-peek-wrap duo-mascot-dock ${isDraggingMascot ? 'is-dragging' : ''}`}
+                  className={`mascot-peek-wrap duo-mascot-dock ${isDraggingMascot ? 'is-dragging' : ''} ${
+                    hideBottomMascot ? 'is-hidden-for-focus' : ''
+                  }`}
                   style={{ bottom: `${mascotBottomOffset}px` }}
                 >
                   {bubbleRevealed && !bubbleDismissed && (
@@ -2482,35 +2618,29 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
             })()}
           </div>
 
-          {/* ==================== PANE 2: ULTRA-SIMPLE FORMFILLA ASSISTANT ==================== */}
+          {/* ==================== PANE 2: ULTRA-SIMPLE BIG-TEXT OWL HELPER ==================== */}
           <div
-            className={`horizontal-pane ${activePane === 'assistant' ? 'is-active-pane' : 'is-inactive-pane'}`}
+            className={`horizontal-pane assistant-pane ${activePane === 'assistant' ? 'is-active-pane' : 'is-inactive-pane'}`}
           >
-            <div className="assistant-shell">
-              <div className={`assistant-column ${isKeyboardOpen ? 'keyboard-compact' : ''}`}>
-                {/* Unified FormFilla Conversation Frame (Question + Chat + Bottom Numbers + Integrated Ask AI) */}
-                <div className={`question-story-card ${isKeyboardOpen ? 'keyboard-open' : ''}`}>
+            <div className="assistant-shell minimal-owl-shell">
+              <div className={`assistant-column minimal-owl-column ${isKeyboardOpen ? 'keyboard-compact' : ''}`}>
+                <div className={`question-story-card minimal-owl-card ${isKeyboardOpen ? 'keyboard-open' : ''}`}>
                   {totalFields === 0 ? (
-                    <div style={{ textAlign: 'center', padding: '28px 12px', color: '#64748b' }}>
-                      <FormFillaMascot size={56} mood="idle" />
-                      <p style={{ fontWeight: 700, color: '#0f172a', margin: '10px 0 4px' }}>
-                        Waiting for form boxes…
-                      </p>
-                      <p style={{ fontSize: '0.82rem', margin: 0 }}>
-                        Tap the Form tab above and press Fill when your form is visible.
+                    <div className="minimal-empty-state">
+                      <FormFillaMascot size={64} mood="idle" />
+                      <p className="minimal-empty-title">Waiting for form boxes…</p>
+                      <p className="minimal-empty-sub">
+                        Slide back to <strong>Form</strong> and tap <strong>Laser Fill</strong> when your form appears.
                       </p>
                     </div>
                   ) : (
                     <>
                       {/* Celebratory Completion Banner */}
                       {remainingCount === 0 && (
-                        <div className="celebrate-banner">
+                        <div className="celebrate-banner minimal-celebrate">
                           <span>
                             {electiveUncheckedCheckboxes.length > 0
-                              ? `✅ Required boxes ready! (${electiveUncheckedCheckboxes.length} optional checkbox${electiveUncheckedCheckboxes.length === 1 ? '' : 'es'} unchecked: ${electiveUncheckedCheckboxes
-                                  .slice(0, 2)
-                                  .map((f) => f.label)
-                                  .join(', ')})`
+                              ? `✅ Ready! (${electiveUncheckedCheckboxes.length} optional unchecked)`
                               : `🎉 All ${totalFields} boxes filled!`}
                           </span>
                           <button
@@ -2523,115 +2653,37 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                         </div>
                       )}
 
-                      {/* Main Question Bubble (Pinned normally, un-pins cleanly when keyboard is open) */}
-                      {currentField && guidance && (
+                      {currentField && (
                         <>
+                          {/* Big Child-Friendly Direct Fill Core */}
                           <div
                             key={currentField.selector}
-                            className={`pinned-question-zone question-slide-body dir-${fieldNavDir}`}
+                            className={`minimal-field-core question-slide-body dir-${fieldNavDir}`}
                           >
-                            <div className="question-speech-box chat-indented-bubble">
-                              <div className="question-speech-title">
-                                <FormFillaMascot size={26} mood={mascotMood} />
-                                <span className="q-num-circle">#{activeIdx + 1}</span>
-                                <span className="q-label-text">{currentField.label}</span>
-                                {currentStatusClass !== 'empty' && (
-                                  <span
-                                    className={`mirrored-status-tag ${currentStatusClass}`}
-                                    style={{ marginLeft: 'auto' }}
-                                  >
-                                    {currentStatusClass === 'vault' ? 'Filled ✓' : 'AI draft'}
-                                  </span>
-                                )}
-                              </div>
-                              <div>{guidance.explanation}</div>
-                              {currentField.type !== 'radio_group' &&
-                                currentField.type !== 'checkbox_group' &&
-                                currentField.type !== 'submit' &&
-                                guidance.example && (
-                                  <div className="question-inline-example">
-                                    e.g. <span>{guidance.example.replace(/^e\.g\.?\s*/i, '')}</span>
-                                  </div>
-                                )}
-                              <div className="mirrored-field-box">{renderMirroredControl()}</div>
-                              {currentField.type !== 'submit' && (
-                                <label
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    marginTop: 7,
-                                    fontSize: '0.73rem',
-                                    fontWeight: 600,
-                                    color: '#475569',
-                                    cursor: 'pointer',
-                                    userSelect: 'none',
-                                  }}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={saveToMyInfo}
-                                    onChange={(e) => setSaveToMyInfo(e.target.checked)}
-                                  />
-                                  <span>Remember this detail</span>
-                                </label>
+                            <div className="minimal-field-heading">
+                              <span className="minimal-num-badge">#{activeIdx + 1}</span>
+                              <h2 className="minimal-field-title">{currentField.label}</h2>
+                              {currentStatusClass !== 'empty' && (
+                                <span className={`mirrored-status-tag ${currentStatusClass}`}>
+                                  {currentStatusClass === 'vault' ? 'Filled ✓' : 'AI draft'}
+                                </span>
                               )}
                             </div>
-                          </div>
 
-                          {/* Persistent Compact Action Chips + Viewable Vault Key Suggestion Chips */}
-                          {currentField.type !== 'submit' && (
-                            <div className="compact-chip-bar">
-                              <div className="compact-chip-row">
-                                <button
-                                  type="button"
-                                  className="compact-chip primary"
-                                  disabled={isAskingAi}
-                                  onClick={() =>
-                                    void sendFieldChat(
-                                      currentField.type === 'radio_group' ||
-                                        currentField.type === 'checkbox_group' ||
-                                        currentField.tagName === 'select'
-                                        ? 'Pick the most likely correct answer for me and explain briefly'
-                                        : 'Suggest the best answer for this box'
-                                    )
-                                  }
-                                >
-                                  <Sparkles size={11} />
-                                  <span>
-                                    {currentField.type === 'radio_group' ||
-                                    currentField.type === 'checkbox_group' ||
-                                    currentField.tagName === 'select'
-                                      ? 'Suggest best'
-                                      : 'AI suggest'}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="compact-chip"
-                                  disabled={isAskingAi}
-                                  onClick={() =>
-                                    void sendFieldChat('Explain what this box is asking for simply')
-                                  }
-                                >
-                                  <span>Explain</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="compact-chip ask"
-                                  disabled={isAskingAi}
-                                  onClick={() => {
-                                    hapticSnap();
-                                    setAskPulse(true);
-                                    askInputRef.current?.focus();
-                                    window.setTimeout(() => setAskPulse(false), 750);
-                                  }}
-                                >
-                                  <Send size={10} />
-                                  <span>Ask AI</span>
-                                </button>
-                              </div>
+                            <div className="minimal-control-wrap">{renderMirroredControl()}</div>
 
+                            {currentField.type !== 'submit' && (
+                              <label className="minimal-remember-check">
+                                <input
+                                  type="checkbox"
+                                  checked={saveToMyInfo}
+                                  onChange={(e) => setSaveToMyInfo(e.target.checked)}
+                                />
+                                <span>Remember this</span>
+                              </label>
+                            )}
+
+                            {currentField.type !== 'submit' && (
                               <VaultSuggestionStrip
                                 suggestions={getRelevantVaultSuggestions(currentField, vault, 6)}
                                 onPickValue={(entry) =>
@@ -2639,406 +2691,201 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                                 }
                                 onDeleteFromMemory={onDeleteFromMyInfo}
                               />
-                            </div>
-                          )}
-
-                          {/* Internally Scrollable Per-Field Mini-Chat */}
-                          <div className="field-chat-thread">
-                            {activeFieldMessages.map((msg) => (
-                                <div
-                                  key={msg.id}
-                                  className={`field-chat-msg ${msg.role}`}
-                                >
-                                  <div className="field-chat-bubble">
-                                    {msg.role === 'assistant' && (
-                                      <div className="field-chat-sender">
-                                        <FormFillaMascot size={18} mood="idle" />
-                                        <span>FormFilla</span>
-                                      </div>
-                                    )}
-                                    {msg.role === 'assistant' ? (
-                                      <MarkdownMessage content={msg.text} streamKey={msg.id} />
-                                    ) : (
-                                      <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
-                                    )}
-
-                                    {msg.filledValue && (
-                                      <div className="field-chat-filled-row">
-                                        <span className="field-filled-pill">
-                                          <Check size={11} />
-                                          <span>Filled #{activeIdx + 1}</span>
-                                        </span>
-                                        <button
-                                          type="button"
-                                          className="field-undo-pill"
-                                          onClick={() =>
-                                            applyValueToActiveField(
-                                              msg.previousValue ?? '',
-                                              false,
-                                              false,
-                                              false
-                                            )
-                                          }
-                                        >
-                                          <RotateCcw size={10} />
-                                          <span>Undo</span>
-                                        </button>
-                                      </div>
-                                    )}
-
-                                    {msg.savedLabel && (
-                                      <div className="field-saved-pill">
-                                        <Bookmark size={10} />
-                                        <span>Saved to My Info: {msg.savedLabel}</span>
-                                      </div>
-                                    )}
-
-                                    {/* Zero-Exposure Overwrite Flag Card */}
-                                    {msg.conflict && (
-                                      <div className="conflict-flag-card">
-                                        <div className="conflict-flag-head">
-                                          <AlertTriangle size={13} />
-                                          <span>Saved info conflict protected</span>
-                                        </div>
-                                        {msg.conflictResolved ? (
-                                          <div className="conflict-resolved-note">
-                                            {msg.conflictResolved === 'replaced'
-                                              ? `✓ Replaced original "${msg.conflict.existingLabel}".`
-                                              : `✓ Kept both — saved as "${msg.conflict.datedLabel}".`}
-                                          </div>
-                                        ) : (
-                                          <>
-                                            {msg.peekedOld && (
-                                              <div className="conflict-peek-box">
-                                                Previous value (on-device only):{' '}
-                                                <strong>{msg.conflict.existingValue}</strong>
-                                              </div>
-                                            )}
-                                            <div className="conflict-flag-actions">
-                                              <button
-                                                type="button"
-                                                className="conflict-btn keep"
-                                                onClick={() =>
-                                                  updateFieldChatMsg(
-                                                    currentField.selector,
-                                                    msg.id,
-                                                    (m) => ({ ...m, conflictResolved: 'kept' })
-                                                  )
-                                                }
-                                              >
-                                                Keep both
-                                              </button>
-                                              <button
-                                                type="button"
-                                                className="conflict-btn replace"
-                                                onClick={() => {
-                                                  onResolveVaultConflict(
-                                                    msg.conflict!.existingKey,
-                                                    msg.conflict!.datedKey,
-                                                    msg.conflict!.newValue
-                                                  );
-                                                  updateFieldChatMsg(
-                                                    currentField.selector,
-                                                    msg.id,
-                                                    (m) => ({ ...m, conflictResolved: 'replaced' })
-                                                  );
-                                                }}
-                                              >
-                                                Replace original
-                                              </button>
-                                              <button
-                                                type="button"
-                                                className="conflict-btn peek"
-                                                onClick={() =>
-                                                  updateFieldChatMsg(
-                                                    currentField.selector,
-                                                    msg.id,
-                                                    (m) => ({ ...m, peekedOld: !m.peekedOld })
-                                                  )
-                                                }
-                                              >
-                                                <Eye size={11} />
-                                                <span>{msg.peekedOld ? 'Hide' : 'Peek old'}</span>
-                                              </button>
-                                            </div>
-                                          </>
-                                        )}
-                                      </div>
-                                    )}
-
-                                    {msg.suggestedChips && msg.suggestedChips.length > 0 && (
-                                      <div className="field-chat-chips">
-                                        {msg.suggestedChips.map((chip) => (
-                                          <button
-                                            key={chip}
-                                            type="button"
-                                            className="field-suggest-pill"
-                                            disabled={isAskingAi}
-                                            onClick={() => void sendFieldChat(chip)}
-                                          >
-                                            <span>{chip}</span>
-                                          </button>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              ))}
-
-                            {isAskingAi && (
-                              <div className="field-chat-msg assistant">
-                                <div className="field-chat-bubble thinking">
-                                  FormFilla is thinking…
-                                </div>
-                              </div>
                             )}
-                            <div ref={fieldChatEndRef} />
-                          </div>
 
-                          {/* Simple 3-Control Footer (Pinned at Bottom of Card) */}
-                          <div className="simple-card-footer">
-                            <button
-                              type="button"
-                              className="tray-chip"
-                              onClick={showActiveFieldOnForm}
-                            >
-                              <Eye size={12} />
-                              <span>Show on form</span>
-                            </button>
-
-                            <div className="simple-card-footer-right">
+                            <div className="minimal-nav-row">
                               <button
                                 type="button"
-                                className={`tray-chip ${showMoreTools ? 'accent' : ''}`}
-                                aria-expanded={showMoreTools}
-                                aria-label="More options"
-                                onClick={() => setShowMoreTools((v) => !v)}
+                                className="minimal-nav-back"
+                                onClick={() =>
+                                  selectFieldIndex(activeIdx - 1, undefined, undefined, true)
+                                }
                               >
-                                <MoreHorizontal size={14} />
-                                <span>More</span>
+                                <ArrowLeft size={16} />
+                                <span>Back</span>
                               </button>
 
                               {remainingCount > 0 ? (
                                 <button
                                   type="button"
-                                  className="simple-next-btn"
+                                  className="minimal-nav-next"
                                   onClick={jumpToNextEmpty}
                                 >
-                                  <span>Next</span>
-                                  <ArrowRight size={13} />
+                                  <span>Next empty</span>
+                                  <ArrowRight size={16} />
                                 </button>
                               ) : (
                                 <button
                                   type="button"
-                                  className="simple-next-btn done"
+                                  className="minimal-nav-next done"
                                   onClick={goToSubmitButton}
                                 >
-                                  <span>Done</span>
-                                  <Check size={13} />
+                                  <span>Go Submit</span>
+                                  <Check size={16} />
                                 </button>
                               )}
                             </div>
                           </div>
 
-                          {/* Collapsible Advanced / Extra Tools (Hidden by Default) */}
-                          {showMoreTools && (
-                            <div className="more-tools-drawer">
-                              {(prevField || nextField) && (
-                                <div className="more-tools-section">
-                                  <span className="more-tools-label">Nearby boxes</span>
-                                  <div className="neighborhood-map compact">
-                                    {prevField && (
+                          {/* Airy Middle Owl Reply Area (scrolls internally, never pushes AI bar away) */}
+                          <div className="field-chat-thread minimal-owl-thread">
+                            {activeFieldMessages.map((msg) => (
+                              <div key={msg.id} className={`field-chat-msg ${msg.role}`}>
+                                <div className="field-chat-bubble minimal-chat-bubble">
+                                  {msg.role === 'assistant' && (
+                                    <div className="field-chat-sender">
+                                      <FormFillaMascot size={22} mood={mascotMood} />
+                                      <span>RapidFill Owl</span>
+                                    </div>
+                                  )}
+                                  {msg.role === 'assistant' ? (
+                                    <MarkdownMessage content={msg.text} streamKey={msg.id} />
+                                  ) : (
+                                    <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
+                                  )}
+
+                                  {msg.filledValue && (
+                                    <div className="field-chat-filled-row">
+                                      <span className="field-filled-pill">
+                                        <Check size={12} />
+                                        <span>Filled #{activeIdx + 1}</span>
+                                      </span>
                                       <button
                                         type="button"
-                                        className="mm-row"
+                                        className="field-undo-pill"
                                         onClick={() =>
-                                          selectFieldIndex(activeIdx - 1, undefined, undefined, false)
+                                          applyValueToActiveField(
+                                            msg.previousValue ?? '',
+                                            false,
+                                            false,
+                                            false
+                                          )
                                         }
                                       >
-                                        <span>↑ Before:</span>
-                                        <strong>
-                                          #{activeIdx} {prevField.label}
-                                        </strong>
-                                        <span>
-                                          (
-                                          {mappingBySelector.get(prevField.selector)
-                                            ?.hydratedValue || 'empty'}
-                                          )
-                                        </span>
+                                        <RotateCcw size={11} />
+                                        <span>Undo</span>
                                       </button>
-                                    )}
-                                    {nextField && (
-                                      <button
-                                        type="button"
-                                        className="mm-row"
-                                        onClick={() =>
-                                          selectFieldIndex(activeIdx + 1, undefined, undefined, false)
-                                        }
-                                      >
-                                        <span>↓ After:</span>
-                                        <strong>
-                                          #{activeIdx + 2} {nextField.label}
-                                        </strong>
-                                        <span>
-                                          (
-                                          {mappingBySelector.get(nextField.selector)
-                                            ?.hydratedValue || 'empty'}
-                                          )
-                                        </span>
-                                      </button>
-                                    )}
-                                  </div>
+                                    </div>
+                                  )}
+
+                                  {msg.savedLabel && (
+                                    <div className="field-saved-pill">
+                                      <Bookmark size={11} />
+                                      <span>Saved: {msg.savedLabel}</span>
+                                    </div>
+                                  )}
+
+                                  {msg.conflict && (
+                                    <div className="conflict-flag-card">
+                                      <div className="conflict-flag-head">
+                                        <AlertTriangle size={13} />
+                                        <span>Saved info conflict protected</span>
+                                      </div>
+                                      {msg.conflictResolved ? (
+                                        <div className="conflict-resolved-note">
+                                          {msg.conflictResolved === 'replaced'
+                                            ? `✓ Replaced original "${msg.conflict.existingLabel}".`
+                                            : `✓ Kept both — saved as "${msg.conflict.datedLabel}".`}
+                                        </div>
+                                      ) : (
+                                        <>
+                                          {msg.peekedOld && (
+                                            <div className="conflict-peek-box">
+                                              Previous value (on-device only):{' '}
+                                              <strong>{msg.conflict.existingValue}</strong>
+                                            </div>
+                                          )}
+                                          <div className="conflict-flag-actions">
+                                            <button
+                                              type="button"
+                                              className="conflict-btn keep"
+                                              onClick={() =>
+                                                updateFieldChatMsg(
+                                                  currentField.selector,
+                                                  msg.id,
+                                                  (m) => ({ ...m, conflictResolved: 'kept' })
+                                                )
+                                              }
+                                            >
+                                              Keep both
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="conflict-btn replace"
+                                              onClick={() => {
+                                                onResolveVaultConflict(
+                                                  msg.conflict!.existingKey,
+                                                  msg.conflict!.datedKey,
+                                                  msg.conflict!.newValue
+                                                );
+                                                updateFieldChatMsg(
+                                                  currentField.selector,
+                                                  msg.id,
+                                                  (m) => ({ ...m, conflictResolved: 'replaced' })
+                                                );
+                                              }}
+                                            >
+                                              Replace original
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="conflict-btn peek"
+                                              onClick={() =>
+                                                updateFieldChatMsg(
+                                                  currentField.selector,
+                                                  msg.id,
+                                                  (m) => ({ ...m, peekedOld: !m.peekedOld })
+                                                )
+                                              }
+                                            >
+                                              <Eye size={11} />
+                                              <span>{msg.peekedOld ? 'Hide' : 'Peek old'}</span>
+                                            </button>
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {msg.suggestedChips && msg.suggestedChips.length > 0 && (
+                                    <div className="field-chat-chips">
+                                      {msg.suggestedChips.map((chip) => (
+                                        <button
+                                          key={chip}
+                                          type="button"
+                                          className="field-suggest-pill"
+                                          disabled={isAskingAi}
+                                          onClick={() => void sendFieldChat(chip)}
+                                        >
+                                          <span>{chip}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-
-                              <div className="more-tools-chips">
-                                <button
-                                  type="button"
-                                  className="tray-chip accent"
-                                  onClick={() => {
-                                    setShowMoreTools(false);
-                                    onOpenMyInfo();
-                                  }}
-                                >
-                                  <BookUser size={12} />
-                                  <span>Go to My Info →</span>
-                                </button>
-
-                                {currentField.tagName !== 'textarea' && (
-                                  <button
-                                    type="button"
-                                    className={`tray-chip ${saveToMyInfo ? 'save-on' : ''}`}
-                                    aria-pressed={saveToMyInfo}
-                                    onClick={() => setSaveToMyInfo((v) => !v)}
-                                  >
-                                    <Bookmark size={11} />
-                                    <span>{saveToMyInfo ? 'Remember: On' : 'Remember: Off'}</span>
-                                  </button>
-                                )}
-
-                                {currentField.tagName === 'textarea' && (
-                                  <button
-                                    type="button"
-                                    className="tray-chip"
-                                    onClick={() => {
-                                      const { value } = hydrateTokenString('{{ACADEMIC_BIO}}', vault);
-                                      applyValueToActiveField(value, false, false, false);
-                                    }}
-                                  >
-                                    Use Academic Story
-                                  </button>
-                                )}
-
-                                {currentMapping && (
-                                  <button
-                                    type="button"
-                                    className="tray-chip"
-                                    style={{
-                                      color: '#b91c1c',
-                                      borderColor: '#fecaca',
-                                      background: '#fef2f2',
-                                    }}
-                                    onClick={clearActiveField}
-                                  >
-                                    <X size={12} />
-                                    <span>Clear box</span>
-                                  </button>
-                                )}
                               </div>
-                            </div>
-                          )}
+                            ))}
+
+                            {isAskingAi && (
+                              <div className="field-chat-msg assistant">
+                                <div className="field-chat-bubble thinking minimal-chat-bubble">
+                                  RapidFill Owl is thinking…
+                                </div>
+                              </div>
+                            )}
+                            <div ref={fieldChatEndRef} />
+                          </div>
                         </>
                       )}
                     </>
                   )}
 
-                  {/* Bottom-Anchored Numbers Strip (with All / Left filter) + Integrated ✨ Ask AI Composer */}
-                  <div className="formfilla-bottom-dock">
-                    {totalFields > 0 && (
-                      <div className="number-strip-bar bottom-strip">
-                        <div className="strip-filter-toggle" role="tablist" aria-label="Filter boxes">
-                          <button
-                            type="button"
-                            className={`strip-filter-btn ${stripFilter === 'all' ? 'active' : ''}`}
-                            onClick={() => setStripFilter('all')}
-                          >
-                            All
-                          </button>
-                          <button
-                            type="button"
-                            className={`strip-filter-btn ${remainingCount > 0 ? 'has-left' : ''} ${stripFilter === 'empty' ? 'active' : ''}`}
-                            onClick={() => setStripFilter('empty')}
-                          >
-                            Left ({remainingCount})
-                          </button>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="num-nav-btn"
-                          aria-label="Previous box"
-                          onClick={() => selectFieldIndex(activeIdx - 1, undefined, undefined, true)}
-                        >
-                          <ChevronLeft size={15} />
-                        </button>
-
-                        <div ref={bubbleStripRef} className="h-scroll-strip" style={{ flex: 1 }}>
-                          {allFields.map((f, idx) => {
-                            const m = mappingBySelector.get(f.selector);
-                            const isSubmitStep = f.type === 'submit';
-                            if (
-                              stripFilter === 'empty' &&
-                              (Boolean(m) || isSubmitStep) &&
-                              idx !== activeIdx
-                            ) {
-                              return null;
-                            }
-                            const cls =
-                              idx === activeIdx
-                                ? 'active'
-                                : isSubmitStep
-                                  ? 'vault'
-                                  : !m
-                                    ? ''
-                                    : m.is_ai_generated
-                                      ? 'ai'
-                                      : 'vault';
-                            return (
-                              <button
-                                key={f.selector}
-                                ref={(el) => {
-                                  bubbleBtnRefs.current[idx] = el;
-                                }}
-                                type="button"
-                                className={`number-bubble-pill ${cls}`}
-                                onClick={() => selectFieldIndex(idx, undefined, undefined, true)}
-                              >
-                                <span>{isSubmitStep ? `#${idx + 1} Submit` : `#${idx + 1}`}</span>
-                                {!isSubmitStep && m ? <Check size={12} /> : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <button
-                          type="button"
-                          className="num-nav-btn"
-                          aria-label="Next empty box"
-                          onClick={jumpToNextEmpty}
-                        >
-                          <ChevronRight size={15} />
-                        </button>
-                      </div>
-                    )}
-
+                  {/* Keyboard-Floating Owl AI Chat Bar (Vibrant Purple Owl Send Button!) */}
+                  <div className="formfilla-bottom-dock minimal-owl-dock">
                     <form
-                      className={`ask-formfilla-bar embedded ${isAskingAi ? 'is-thinking-aura' : ''} ${askPulse ? 'is-focus-pulse' : ''}`}
+                      className={`owl-ai-composer ${isAskingAi ? 'is-thinking-aura' : ''}`}
                       onSubmit={(e) => void handleAskFormFillaSubmit(e)}
                     >
-                      <span className="ask-formfilla-badge">
-                        <Sparkles size={13} />
-                        <span>Ask AI</span>
-                      </span>
                       <input
                         ref={askInputRef}
                         type="text"
@@ -3047,19 +2894,20 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
                         onChange={(e) => setAskText(e.target.value)}
                         placeholder={
                           isAskingAi
-                            ? 'FormFilla is thinking…'
+                            ? 'Owl is thinking…'
                             : currentField
-                              ? `Ask AI anything about #${activeIdx + 1} (${currentField.label})…`
-                              : 'Ask FormFilla anything…'
+                              ? `Ask RapidFill Owl about #${activeIdx + 1}…`
+                              : 'Ask RapidFill Owl anything…'
                         }
                       />
                       <button
                         type="submit"
-                        className="composer-send-btn ask-send-btn"
+                        className="owl-purple-send-btn"
                         disabled={!askText.trim() || isAskingAi}
-                        aria-label="Ask FormFilla"
+                        aria-label="Ask RapidFill Owl"
+                        title="Ask RapidFill Owl"
                       >
-                        <Send size={16} />
+                        <OwlIcon size={22} color="#FFFFFF" eyeColor="#6D28D9" />
                       </button>
                     </form>
                   </div>

@@ -75,6 +75,11 @@ export interface ActiveSubjectCard {
   url?: string;
   filledCount: number;
   totalCount: number;
+  lastOpenedAt?: number;
+}
+
+export function getSubjectCardKey(card: { url?: string; domain: string }): string {
+  return (card.url || card.domain).trim().toLowerCase().replace(/\/+$/, '');
 }
 
 export interface SecureEntryInput {
@@ -93,6 +98,7 @@ export interface StructuredEntryInput {
 interface ChatHomeProps {
   messages: ChatMessage[];
   activeCard: ActiveSubjectCard | null;
+  activeCards?: ActiveSubjectCard[];
   draft: string;
   isThinking: boolean;
   pendingSecureLabels?: string[];
@@ -101,7 +107,7 @@ interface ChatHomeProps {
   onSendMessage: (text: string) => void;
   onSubmitSecureEntries: (entries: SecureEntryInput[]) => void;
   onSubmitStructuredEntries?: (entries: StructuredEntryInput[]) => void;
-  onOpenSubjectCard: (autoFill?: boolean) => void;
+  onOpenSubjectCard: (autoFill?: boolean, cardKey?: string) => void;
   onUploadScreenshot: (file: File) => void;
   onApproveAction: (msgId: string, action: ProposedAction) => void;
   onDeclineAction: (msgId: string) => void;
@@ -185,6 +191,7 @@ const STARTER_SUGGESTIONS: StarterSuggestion[] = [
 export const ChatHome: React.FC<ChatHomeProps> = ({
   messages,
   activeCard,
+  activeCards,
   draft,
   isThinking,
   pendingSecureLabels = [],
@@ -448,46 +455,82 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
     onApproveAction(msgId, action);
   };
 
+  const sortedContinueCards = React.useMemo(() => {
+    const byKey = new Map<string, ActiveSubjectCard>();
+    const raw = [...(activeCards ?? []), ...(activeCard ? [activeCard] : [])];
+    for (const c of raw) {
+      const k = getSubjectCardKey(c);
+      const prev = byKey.get(k);
+      if (!prev || (c.lastOpenedAt ?? 0) >= (prev.lastOpenedAt ?? 0)) {
+        byKey.set(k, c);
+      }
+    }
+    return Array.from(byKey.values()).sort(
+      (a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0)
+    );
+  }, [activeCards, activeCard]);
+
   return (
     <div className="chat-screen screen-enter">
-      {/* Docked mini-card when a link/form is active */}
-      {activeCard && (
+      {/* High-Contrast Scrollable Multi-Application "Continue with ..." Strip (Sorted by Last Opened) */}
+      {sortedContinueCards.length > 0 && (
         <div
-          className="docked-mini-card"
-          role="button"
-          tabIndex={0}
-          onClick={() => onOpenSubjectCard(false)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') onOpenSubjectCard(false);
-          }}
+          className={`continue-cards-strip ${sortedContinueCards.length > 1 ? 'has-multiple' : ''}`}
+          role="region"
+          aria-label="Continue your applications"
         >
-          <FormFillaMascot
-            size={42}
-            mood={
-              activeCard.totalCount > 0 && activeCard.filledCount >= activeCard.totalCount
-                ? 'celebrate'
-                : 'idle'
-            }
-          />
-          <div className="docked-mini-info">
-            <div className="docked-mini-title">{activeCard.title}</div>
-            <div className="docked-mini-sub">
-              {activeCard.totalCount > 0
-                ? `${activeCard.filledCount} of ${activeCard.totalCount} done • Tap to continue`
-                : 'Ready to fill • Tap to open'}
-            </div>
-            {activeCard.totalCount > 0 && (
-              <div className="duo-progress-track" style={{ marginTop: 6 }}>
-                <div
-                  className="duo-progress-fill"
-                  style={{
-                    width: `${Math.min(100, Math.round((activeCard.filledCount / activeCard.totalCount) * 100))}%`,
-                  }}
-                />
+          {sortedContinueCards.map((card, idx) => {
+            const cardKey = getSubjectCardKey(card);
+            const pct =
+              card.totalCount > 0
+                ? Math.min(100, Math.round((card.filledCount / card.totalCount) * 100))
+                : 0;
+            const isComplete = card.totalCount > 0 && card.filledCount >= card.totalCount;
+            return (
+              <div
+                key={cardKey}
+                className={`continue-app-card ${idx === 0 ? 'is-latest' : ''}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  hapticSnap();
+                  onOpenSubjectCard(false, cardKey);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    hapticSnap();
+                    onOpenSubjectCard(false, cardKey);
+                  }
+                }}
+              >
+                <div className="continue-app-avatar">
+                  <FormFillaMascot size={38} mood={isComplete ? 'celebrate' : 'idle'} />
+                </div>
+                <div className="continue-app-info">
+                  <div className="continue-app-kicker">Continue with</div>
+                  <div className="continue-app-title">{card.title}</div>
+                  <div className="continue-app-meta">
+                    <span>
+                      {card.totalCount > 0
+                        ? `${card.filledCount}/${card.totalCount} filled`
+                        : 'Ready to fill'}
+                    </span>
+                    {card.totalCount > 0 && (
+                      <div className="continue-app-progress-track">
+                        <div
+                          className="continue-app-progress-fill"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <span className="continue-app-arrow" aria-hidden="true">
+                  <ArrowRight size={17} />
+                </span>
               </div>
-            )}
-          </div>
-          <ArrowRight size={18} color="#4f46e5" />
+            );
+          })}
         </div>
       )}
 

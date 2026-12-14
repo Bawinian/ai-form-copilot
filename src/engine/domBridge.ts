@@ -859,28 +859,29 @@ export function syncFieldNumberBadges(
           display: inline-flex;
           align-items: center;
           gap: 5px;
-          padding: 3px;
+          padding: 4px;
           border-radius: 999px;
           background: #FFFFFF;
-          border: 1.5px solid rgba(79, 70, 229, 0.28);
-          box-shadow: 0 8px 20px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(79, 70, 229, 0.12);
+          border: 1.5px solid rgba(124, 58, 237, 0.34);
+          box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16), 0 0 0 4px rgba(139, 92, 246, 0.14);
           pointer-events: auto;
           user-select: none;
           font-family: system-ui, -apple-system, sans-serif;
           z-index: 2;
+          max-width: calc(100vw - 16px);
           animation: fbPillPop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
         }
         .fb-focus-btn {
           all: initial;
           display: inline-flex;
           align-items: center;
-          gap: 4px;
-          padding: 5px 10px;
+          gap: 6px;
+          padding: 6px 12px;
           border-radius: 999px;
           font-family: system-ui, -apple-system, sans-serif;
-          font-size: 11px;
+          font-size: 12.5px;
           font-weight: 800;
-          line-height: 1;
+          line-height: 1.1;
           white-space: nowrap;
           cursor: pointer;
           transition: transform 0.1s ease, filter 0.12s ease;
@@ -889,18 +890,27 @@ export function syncFieldNumberBadges(
           transform: scale(0.96);
         }
         .fb-focus-btn.primary {
-          background: linear-gradient(135deg, #4F46E5, #6366F1);
+          background: linear-gradient(135deg, #6D28D9, #7C3AED);
           color: #FFFFFF;
+          box-shadow: 0 3px 10px rgba(109, 40, 217, 0.3);
+        }
+        .fb-focus-owl {
+          width: 18px;
+          height: 18px;
+          flex-shrink: 0;
+          display: inline-block;
         }
         .fb-focus-btn.fill {
           background: #ECFDF5;
           color: #065F46;
           border: 1px solid #A7F3D0;
+          padding: 6px 10px;
+          font-size: 11.5px;
         }
         .fb-focus-btn.clear {
           background: #FEF2F2;
           color: #B91C1C;
-          padding: 5px 8px;
+          padding: 6px 9px;
         }
       `;
       shadow.appendChild(style);
@@ -1069,11 +1079,14 @@ export function syncFieldNumberBadges(
     const openBtn = doc.createElement('button');
     openBtn.type = 'button';
     openBtn.className = 'fb-focus-btn primary';
-    openBtn.textContent = focusedAction.isFilled
-      ? `✨ Edit #${focusedAction.fieldNumber}`
-      : focusedAction.quickFillLabel
-        ? `✨ #${focusedAction.fieldNumber}`
-        : `✨ Help #${focusedAction.fieldNumber}`;
+    const owlSvg = `<svg class="fb-focus-owl" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M5 6.5L7.8 9C9 8.4 10.4 8 12 8C13.6 8 15 8.4 16.2 9L19 6.5L18.4 11.2C19.4 12.4 20 13.9 20 15.6C20 19.3 16.6 22 12 22C7.4 22 4 19.3 4 15.6C4 13.9 4.6 12.4 5.6 11.2L5 6.5Z" fill="#FFFFFF"/><circle cx="9.1" cy="13.8" r="2.2" fill="#6D28D9"/><circle cx="14.9" cy="13.8" r="2.2" fill="#6D28D9"/><circle cx="9.6" cy="13.3" r="0.7" fill="#FFFFFF"/><circle cx="15.4" cy="13.3" r="0.7" fill="#FFFFFF"/><path d="M12 15.8L10.7 17.5H13.3L12 15.8Z" fill="#F59E0B"/></svg>`;
+    const isNarrowViewport = (isIframeDoc ? view.innerWidth : rootRect!.width) < 350;
+    const primaryLabel = focusedAction.isFilled
+      ? `Edit #${focusedAction.fieldNumber} with Owl →`
+      : focusedAction.quickFillLabel || isNarrowViewport
+        ? `Owl help #${focusedAction.fieldNumber} →`
+        : `Owl wants to help with #${focusedAction.fieldNumber} →`;
+    openBtn.innerHTML = `${owlSvg}<span>${primaryLabel}</span>`;
     bindNoBlurClick(openBtn, () => focusedAction.onOpenAssistant(focusedAction.selector));
     pill.appendChild(openBtn);
 

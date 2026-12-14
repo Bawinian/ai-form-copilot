@@ -47,10 +47,15 @@ import { generatePrepSprintKeys, PREP_SPRINT_PRESETS } from './services/prepSpri
 import { parseSecureInputText } from './services/secureParser';
 import { hydrateFieldMappings } from './services/tokenizer';
 import {
+  activateThreadCardByKey,
   clearThreads,
   createBlankThread,
+  getThreadCardsSorted,
   loadThreads,
   saveThreads,
+  updateActiveCardFormValues,
+  updateActiveCardProgress,
+  upsertThreadCard,
   type ChatThread,
 } from './services/threads';
 import {
@@ -294,7 +299,8 @@ export const App: React.FC = () => {
     }));
   };
 
-  const handleOpenSubjectCard = (autoFill = false) => {
+  const handleOpenSubjectCard = (autoFill = false, cardKey?: string) => {
+    updateThread(activeThread.id, (t) => activateThreadCardByKey(t, cardKey));
     setAutoFillOnOpen(autoFill);
     setScreen('subject_card');
   };
@@ -565,40 +571,46 @@ export const App: React.FC = () => {
         finalReply = `Ready when you are — launch **Laser Fill** to fill right on the form, or pick **Fill in Chat** to review the plan first.`;
       }
 
-      updateThread(threadId, (t) => ({
-        ...t,
-        activeCard: result.linkPreview
-          ? {
-              title: result.linkPreview.title,
-              domain: result.linkPreview.domain,
-              url: result.linkPreview.url,
-              filledCount: 0,
-              totalCount: 0,
-            }
-          : t.activeCard,
-        messages: [
-          ...t.messages,
-          {
-            id: `${Date.now()}-${Math.random()}`,
-            role: 'assistant',
-            text: finalReply,
-            linkPreview: result.linkPreview
-              ? { title: result.linkPreview.title, domain: result.linkPreview.domain }
-              : undefined,
-            hasLinkActions,
-            ctaLabel: hasLinkActions || confirmCard?.mode === 'prefill_plan' ? undefined : result.ctaLabel,
-            quickFillLabel:
-              hasLinkActions || confirmCard?.mode === 'prefill_plan'
-                ? undefined
-                : result.quickFillLabel,
-            savedItems: confirmCard ? undefined : result.save_to_info,
-            confirmCard,
-            suggestedChips: result.suggested_chips,
-            proposedAction: result.proposed_action,
-            proposedActionStatus: result.proposed_action ? 'pending' : undefined,
-          },
-        ],
-      }));
+      updateThread(threadId, (t) => {
+        const withCard = result.linkPreview
+          ? upsertThreadCard(
+              t,
+              {
+                title: result.linkPreview.title,
+                domain: result.linkPreview.domain,
+                url: result.linkPreview.url,
+                filledCount: 0,
+                totalCount: 0,
+              },
+              true
+            )
+          : t;
+        return {
+          ...withCard,
+          messages: [
+            ...withCard.messages,
+            {
+              id: `${Date.now()}-${Math.random()}`,
+              role: 'assistant',
+              text: finalReply,
+              linkPreview: result.linkPreview
+                ? { title: result.linkPreview.title, domain: result.linkPreview.domain }
+                : undefined,
+              hasLinkActions,
+              ctaLabel: hasLinkActions || confirmCard?.mode === 'prefill_plan' ? undefined : result.ctaLabel,
+              quickFillLabel:
+                hasLinkActions || confirmCard?.mode === 'prefill_plan'
+                  ? undefined
+                  : result.quickFillLabel,
+              savedItems: confirmCard ? undefined : result.save_to_info,
+              confirmCard,
+              suggestedChips: result.suggested_chips,
+              proposedAction: result.proposed_action,
+              proposedActionStatus: result.proposed_action ? 'pending' : undefined,
+            },
+          ],
+        };
+      });
 
       if (result.open_active_card && (activeThread.activeCard || result.linkPreview)) {
         window.setTimeout(() => handleOpenSubjectCard(false), 350);
@@ -619,30 +631,36 @@ export const App: React.FC = () => {
         action.title || (isDemo ? 'Future Innovators Fellowship' : domain.split('/')[0]);
 
       hapticSuccess();
-      updateThread(threadId, (t) => ({
-        ...t,
-        title: t.title === 'New Chat' ? title.slice(0, 32) : t.title,
-        activeCard: {
-          title,
-          domain,
-          url: isDemo ? undefined : action.url,
-          filledCount: 0,
-          totalCount: 0,
-        },
-        messages: [
-          ...t.messages.map((m) =>
-            m.id === msgId ? { ...m, proposedActionStatus: 'approved' as const } : m
-          ),
+      updateThread(threadId, (t) => {
+        const withCard = upsertThreadCard(
+          t,
           {
-            id: `${Date.now()}-${Math.random()}`,
-            role: 'assistant',
-            text: `Your link is ready! Open **${domain}** to browse it yourself, or let Pip jump in and fill it with you.`,
-            linkPreview: { title, domain },
-            ctaLabel: 'Open Form Window',
-            quickFillLabel: 'Auto-Fill & Chat with Pip',
+            title,
+            domain,
+            url: isDemo ? undefined : action.url,
+            filledCount: 0,
+            totalCount: 0,
           },
-        ],
-      }));
+          true
+        );
+        return {
+          ...withCard,
+          title: withCard.title === 'New Chat' ? title.slice(0, 32) : withCard.title,
+          messages: [
+            ...withCard.messages.map((m) =>
+              m.id === msgId ? { ...m, proposedActionStatus: 'approved' as const } : m
+            ),
+            {
+              id: `${Date.now()}-${Math.random()}`,
+              role: 'assistant',
+              text: `Your link is ready! Open **${domain}** to browse it yourself, or let Pip jump in and fill it with you.`,
+              linkPreview: { title, domain },
+              ctaLabel: 'Open Form Window',
+              quickFillLabel: 'Auto-Fill & Chat with Pip',
+            },
+          ],
+        };
+      });
       return;
     }
 
@@ -1177,16 +1195,22 @@ export const App: React.FC = () => {
       text: `Uploaded screenshot: ${file.name}`,
     });
 
-    updateThread(threadId, (t) => ({
-      ...t,
-      title: t.title === 'New Chat' ? 'Scanned Flyer Application' : t.title,
-      activeCard: {
-        title: 'Future Innovators Fellowship',
-        domain: 'innovators.org/fellowship',
-        filledCount: 9,
-        totalCount: 11,
-      },
-    }));
+    updateThread(threadId, (t) => {
+      const nextCard = upsertThreadCard(
+        t,
+        {
+          title: 'Future Innovators Fellowship',
+          domain: 'innovators.org/fellowship',
+          filledCount: 9,
+          totalCount: 11,
+        },
+        true
+      );
+      return {
+        ...nextCard,
+        title: nextCard.title === 'New Chat' ? 'Scanned Flyer Application' : nextCard.title,
+      };
+    });
 
     window.setTimeout(() => {
       pushMessageToThread(threadId, {
@@ -1423,6 +1447,7 @@ export const App: React.FC = () => {
         <ChatHome
           messages={activeThread.messages}
           activeCard={activeThread.activeCard}
+          activeCards={getThreadCardsSorted(activeThread)}
           draft={activeThread.draft}
           isThinking={isThinking}
           pendingSecureLabels={(activeThread.pendingMissingFields ?? [])
@@ -1483,7 +1508,7 @@ export const App: React.FC = () => {
             settings={settings}
             savedFormValues={activeThread.formValues}
             onFormValuesChange={(values) =>
-              updateThread(activeThread.id, (t) => ({ ...t, formValues: values }))
+              updateThread(activeThread.id, (t) => updateActiveCardFormValues(t, values))
             }
             onSaveToMyInfo={handleSaveToMyInfo}
             onResolveVaultConflict={handleResolveVaultConflict}
@@ -1494,12 +1519,9 @@ export const App: React.FC = () => {
               setScreen('my_info');
             }}
             onProgressChange={(filledCount, totalCount) =>
-              updateThread(activeThread.id, (t) => ({
-                ...t,
-                activeCard: t.activeCard
-                  ? { ...t.activeCard, filledCount, totalCount }
-                  : null,
-              }))
+              updateThread(activeThread.id, (t) =>
+                updateActiveCardProgress(t, filledCount, totalCount)
+              )
             }
             onSnapshotChange={(snap) => {
               workspaceSnapshotsRef.current[activeThread.id] = snap;
@@ -1560,7 +1582,7 @@ export const App: React.FC = () => {
         <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)}>
           <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header">
-              <span className="brand-title">FormBuddy</span>
+              <span className="brand-title">RapidFill</span>
               <button
                 type="button"
                 className="mini-icon-btn"

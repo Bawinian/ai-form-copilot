@@ -6915,3 +6915,679 @@ button:focus:not(:focus-visible),
     padding: 24px 18px;
   }
 }
+
+/* ==========================================================================
+   MOBILE-FIRST SPATIAL REDESIGN & ULTRA-SIMPLE OWL HELPER (WEB + EXTENSION)
+   ========================================================================== */
+
+/* 1. High-Contrast Scrollable "Continue with ..." Multi-Application Strip */
+.continue-cards-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 8px 14px 10px;
+  scroll-padding-inline: 14px;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.continue-cards-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.continue-app-card {
+  flex: 1 0 100%;
+  min-width: 0;
+  scroll-snap-align: start;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #ffffff 0%, #f5f3ff 100%);
+  border: 2px solid #8b5cf6;
+  border-bottom: 4px solid #6d28d9;
+  box-shadow:
+    0 10px 24px rgba(109, 40, 217, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.continue-cards-strip.has-multiple .continue-app-card {
+  flex: 0 0 84%;
+  max-width: 340px;
+}
+
+.continue-app-card:not(.is-latest) {
+  background: #ffffff;
+  border-color: #c7d2fe;
+  border-bottom-color: #818cf8;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.07);
+}
+
+.continue-app-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 28px rgba(109, 40, 217, 0.2);
+}
+
+.continue-app-card:active {
+  transform: scale(0.985);
+}
+
+.continue-app-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: #ede9fe;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.continue-app-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.continue-app-kicker {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #6d28d9;
+  line-height: 1.1;
+}
+
+.continue-app-title {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.continue-app-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #475569;
+}
+
+.continue-app-progress-track {
+  flex: 1;
+  max-width: 110px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.continue-app-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981, #059669);
+  transition: width 260ms ease;
+}
+
+.continue-app-arrow {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: #6d28d9;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* 2. Tactile Top [ Form | Owl Helper ] Slider + Compact #N of M Jumper Popover */
+.unified-browser-bar {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+}
+
+.unified-browser-bar.is-compact {
+  padding: 4px 8px;
+}
+
+.unified-browser-bar.is-compact .browser-back-label {
+  display: none;
+}
+
+.view-slider-control {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: #ede9fe;
+  border: 1.5px solid #ddd6fe;
+  max-width: 248px;
+  width: 100%;
+  margin: 0 auto;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.view-slider-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #6d28d9, #7c3aed);
+  box-shadow: 0 3px 10px rgba(109, 40, 217, 0.3);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.view-slider-control.is-helper .view-slider-thumb {
+  transform: translateX(100%);
+}
+
+.view-slider-tab {
+  position: relative;
+  z-index: 1;
+  border: none;
+  background: transparent;
+  padding: 6px 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #4c1d95;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 200ms ease;
+}
+
+.view-slider-tab.active {
+  color: #ffffff;
+}
+
+.unified-bar-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-form-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.field-jumper-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1.5px solid #ddd6fe;
+  background: #ffffff;
+  color: #5b21b6;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(109, 40, 217, 0.1);
+}
+
+.field-jumper-pill.open,
+.field-jumper-pill:hover {
+  background: #f5f3ff;
+  border-color: #8b5cf6;
+}
+
+.ext-jumper-pill {
+  padding: 4px 8px;
+  font-size: 0.72rem;
+}
+
+.field-jumper-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.16);
+  z-index: 44;
+}
+
+.field-jumper-popover {
+  position: fixed;
+  top: 52px;
+  right: 12px;
+  width: min(320px, calc(100vw - 24px));
+  max-height: 55vh;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 18px;
+  background: #ffffff;
+  border: 1.5px solid #ddd6fe;
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: fbPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ext-jumper-popover {
+  top: 90px;
+  right: 10px;
+  width: calc(100vw - 20px);
+}
+
+@keyframes fbPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.field-jumper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-jumper-info-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.field-jumper-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 3. Spatial 10%-Shrink & Swipe-Left Choreography (Mobile < 960px) */
+.horizontal-track {
+  transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.horizontal-pane.form-pane {
+  transform-origin: right center;
+  transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms ease;
+}
+
+@media (max-width: 959px) {
+  .horizontal-track.show-assistant {
+    transform: translate3d(calc(-50% + 16px), 0, 0);
+  }
+
+  .horizontal-pane.form-pane.is-receded-form {
+    transform: scale(0.9);
+    opacity: 0.92;
+    cursor: pointer;
+  }
+
+  .horizontal-pane.form-pane.is-receded-form .subject-card-frame {
+    border-radius: 22px !important;
+    box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22) !important;
+    pointer-events: none;
+  }
+
+  .horizontal-pane.assistant-pane {
+    padding: 4px 10px 8px 6px;
+  }
+}
+
+/* Auto-hide peeking bottom mascot when user focuses an input or keyboard opens */
+.mascot-peek-wrap.is-hidden-for-focus {
+  opacity: 0 !important;
+  transform: translateY(36px) scale(0.88) !important;
+  pointer-events: none !important;
+}
+
+/* 4. Ultra-Simple Big-Text Keyboard-First Owl Helper (Web App + Extension Parity) */
+.minimal-owl-shell {
+  padding: 0;
+  height: 100%;
+}
+
+.minimal-owl-column {
+  height: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.minimal-owl-card {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  background: #ffffff !important;
+  border-radius: 22px !important;
+  border: 1.5px solid #e9e4ff !important;
+  box-shadow: 0 12px 30px rgba(109, 40, 217, 0.08) !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+.minimal-empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 18px;
+}
+
+.minimal-empty-title {
+  margin: 12px 0 6px;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.minimal-empty-sub {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #64748b;
+  max-width: 280px;
+  line-height: 1.45;
+}
+
+.minimal-celebrate {
+  margin: 10px 12px 0;
+  border-radius: 14px;
+}
+
+.minimal-field-core {
+  padding: 14px 14px 10px;
+  background: linear-gradient(180deg, #faf8ff 0%, #ffffff 100%);
+  border-bottom: 1px solid #f1ecff;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ext-minimal-core {
+  padding: 12px 12px 10px;
+  gap: 9px;
+}
+
+.minimal-field-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.minimal-num-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #6d28d9, #7c3aed);
+  color: #ffffff;
+  font-size: 0.92rem;
+  font-weight: 900;
+  flex-shrink: 0;
+  box-shadow: 0 4px 10px rgba(109, 40, 217, 0.24);
+}
+
+.minimal-field-title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 1.18rem;
+  font-weight: 900;
+  color: #0f172a;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.minimal-control-wrap .mirrored-field-control {
+  font-size: 16px !important;
+  min-height: 48px !important;
+  padding: 11px 14px !important;
+  border-radius: 16px !important;
+  border-width: 2px !important;
+}
+
+.minimal-control-wrap .mirrored-confirm-btn {
+  width: 46px !important;
+  height: 46px !important;
+  min-width: 46px !important;
+  border-radius: 50% !important;
+  border: none !important;
+  color: #ffffff !important;
+  background: linear-gradient(135deg, #10b981, #059669) !important;
+  box-shadow: 0 5px 14px rgba(16, 185, 129, 0.34) !important;
+}
+
+.minimal-remember-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+  align-self: flex-start;
+}
+
+.minimal-remember-check input[type='checkbox'] {
+  width: 19px;
+  height: 19px;
+  accent-color: #7c3aed;
+  cursor: pointer;
+}
+
+.minimal-nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.minimal-nav-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1.5px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.88rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.minimal-nav-back:hover {
+  background: #f8fafc;
+}
+
+.minimal-nav-next {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  border: none;
+  border-bottom: 3px solid #4c1d95;
+  background: linear-gradient(135deg, #6d28d9, #7c3aed);
+  color: #ffffff;
+  font-size: 0.92rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 6px 14px rgba(109, 40, 217, 0.22);
+}
+
+.minimal-nav-next.done {
+  background: linear-gradient(135deg, #10b981, #059669);
+  border-bottom-color: #047857;
+}
+
+.minimal-owl-thread {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  padding: 10px 14px !important;
+  background: #ffffff;
+}
+
+.minimal-chat-bubble {
+  font-size: 0.94rem !important;
+  line-height: 1.5 !important;
+  border-radius: 18px !important;
+}
+
+/* Keyboard-Floating Owl AI Chat Bar + Vibrant Purple Owl Send Button */
+.minimal-owl-dock {
+  flex-shrink: 0;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: #ffffff;
+  border-top: 1px solid #f1ecff;
+}
+
+.owl-ai-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 5px 5px 15px;
+  border-radius: 999px;
+  background: #f8f7ff;
+  border: 2px solid #ddd6fe;
+  box-shadow: 0 6px 18px rgba(109, 40, 217, 0.1);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.owl-ai-composer:focus-within {
+  background: #ffffff;
+  border-color: #7c3aed;
+  box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.14), 0 8px 22px rgba(109, 40, 217, 0.16);
+}
+
+.owl-ai-composer input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font-size: 16px;
+  font-weight: 600;
+  color: #0f172a;
+  outline: none;
+  padding: 8px 0;
+}
+
+.owl-ai-composer input::placeholder {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.owl-purple-send-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 50%;
+  border: none;
+  border-bottom: 3px solid #4c1d95;
+  background: linear-gradient(135deg, #7c3aed, #6d28d9);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 6px 14px rgba(109, 40, 217, 0.34);
+  transition: transform 0.12s ease, opacity 0.14s ease, filter 0.14s ease;
+}
+
+.owl-purple-send-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: scale(1.04);
+}
+
+.owl-purple-send-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.owl-purple-send-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: none;
+}
+
+/* Compact Mode When Phone Keyboard Is Open */
+.workspace-screen.is-keyboard-open .minimal-field-core {
+  padding: 10px 12px 8px;
+  gap: 7px;
+}
+
+.workspace-screen.is-keyboard-open .minimal-field-title {
+  font-size: 1.05rem;
+}
+
+.workspace-screen.is-keyboard-open .minimal-nav-back,
+.workspace-screen.is-keyboard-open .minimal-nav-next {
+  padding: 8px 12px;
+  font-size: 0.84rem;
+}
+
+.workspace-screen.is-keyboard-open .minimal-owl-dock {
+  padding: 8px 10px;
+}
+
+@media (max-width: 420px) {
+  .browser-back-label {
+    display: none;
+  }
+  .view-slider-tab {
+    padding: 6px 7px;
+    font-size: 0.74rem;
+  }
+}

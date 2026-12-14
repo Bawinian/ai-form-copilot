@@ -157,7 +157,7 @@ document.addEventListener(
   true
 );
 
-function mountPeekingOwlBadge(fieldCount: number): void {
+function mountPeekingOwlBadge(): void {
   if (document.getElementById(BADGE_HOST_ID)) return;
 
   const host = document.createElement('div');
@@ -181,11 +181,11 @@ function mountPeekingOwlBadge(fieldCount: number): void {
         background: #ffffff;
         color: #1e293b;
         border: 1.5px solid #e2e8f0;
-        border-bottom: 4px solid #4f46e5;
+        border-bottom: 4px solid #7c3aed;
         box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
         font-family: system-ui, -apple-system, sans-serif;
         font-size: 13px;
-        font-weight: 700;
+        font-weight: 800;
         cursor: pointer;
         user-select: none;
       }
@@ -214,7 +214,7 @@ function mountPeekingOwlBadge(fieldCount: number): void {
     </style>
     <div class="pill" id="open-btn" role="button" tabindex="0">
       <img class="owl" src="${owlUrl}" alt="" />
-      <span>Fill ${fieldCount} fields</span>
+      <span>Open RapidFill</span>
       <button class="close" id="close-btn" title="Hide on this page" aria-label="Hide">&times;</button>
     </div>
   `;
@@ -236,7 +236,7 @@ window.setTimeout(() => {
   try {
     const fields = scrapeFormFields(document);
     if (fields.length >= 2) {
-      mountPeekingOwlBadge(fields.length);
+      mountPeekingOwlBadge();
     }
   } catch {
     // ignore pages without body
