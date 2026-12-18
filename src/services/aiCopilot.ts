@@ -98,6 +98,7 @@ function serializeFieldCompact(f: ScrapedField, includeSelector = false): Record
     t: f.type,
   };
   if (includeSelector) obj.s = f.selector;
+  if (f.description) obj.d = f.description.slice(0, 160);
   if (f.tagName === 'textarea') obj.tag = 'textarea';
   if (f.maxLength && f.maxLength <= 64) obj.max = f.maxLength;
   if (f.autocomplete) obj.ac = f.autocomplete;
@@ -348,6 +349,102 @@ export interface ResolvedFieldInput {
   resolved_value: string;
   is_ai_generated: boolean;
   note?: string;
+}
+
+export interface WholeFormPlanItem {
+  selector: string;
+  label: string;
+  value: string;
+  is_ai_generated: boolean;
+}
+
+export interface WholeFormInstructionResult {
+  summary: string;
+  items: WholeFormPlanItem[];
+}
+
+/**
+ * Detects when the user asks RapidFill Owl to fill multiple boxes or the entire form
+ * based on a topic, podcast, person, or custom instruction.
+ */
+export function looksLikeWholeFormInstruction(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 10) return false;
+  return /\b(fill\s+(in\s+)?(everything|all(\s+the)?(\s+boxes|\s+fields|\s+inputs)?|the\s+(whole\s+)?form|the\s+rest|remaining|boxes\s+\d|multiple)|complete\s+(the\s+)?(whole\s+)?form|auto[\s-]?fill\s+(about|with|for|everything))\b/i.test(
+    t
+  );
+}
+
+const WHOLE_FORM_INSTRUCTION_PROMPT = [
+  'You are RapidFill Owl, a transparent form co-pilot.',
+  'The user gave a WHOLE-FORM instruction (e.g. "fill everything you know about X podcast" or "fill all boxes about Y").',
+  'INPUT JSON: {fields:[{s,l,d?,t,ph?,opts?}], vk:[{k,l}], form_title?, instruction}.',
+  'RULES:',
+  '- Read EVERY field label (l) AND written description/constraints (d) carefully (word limits, date formats, radio/select opts).',
+  '- Map as many fields as genuinely fit the user instruction or {{KEY}} vault tokens.',
+  '- For radio_group/checkbox_group/select fields, pick ONLY verbatim values from opts.',
+  '- Never fabricate sensitive personal secrets (SSN, cards, passwords). If you are unsure of a specific recent fact, mention it briefly in summary.',
+  '- Return ONLY valid JSON: {"summary":string,"mappings":[{"selector":string,"value":string,"is_ai_generated":boolean}]}',
+].join('\n');
+
+export async function runWholeFormInstruction(
+  fields: ScrapedField[],
+  instruction: string,
+  vault: VaultEntry[],
+  settings: AppSettings,
+  formTitle?: string
+): Promise<WholeFormInstructionResult> {
+  const fillable = fields.filter((f) => f.type !== 'submit');
+  const effectiveKey = getEffectiveApiKey(settings);
+  if (!effectiveKey || fillable.length === 0) {
+    return {
+      summary: 'No fillable boxes or AI key available right now.',
+      items: [],
+    };
+  }
+
+  const payload: Record<string, unknown> = {
+    fields: fillable.slice(0, 28).map((f) => serializeFieldCompact(f, true)),
+    vk: compactVaultKeys(vault, `${instruction} ${fillable.map((f) => f.label).join(' ')}`, 16),
+    instruction: instruction.trim(),
+  };
+  if (formTitle) payload.form_title = formTitle.slice(0, 120);
+
+  const parsed = await callDeepSeekJson<{
+    summary?: string;
+    mappings?: Array<{ selector: string; value: string; is_ai_generated?: boolean }>;
+  }>({
+    apiKey: effectiveKey,
+    model: settings.model,
+    maxTokens: 650,
+    messages: [
+      { role: 'system', content: WHOLE_FORM_INSTRUCTION_PROMPT },
+      { role: 'user', content: JSON.stringify(payload) },
+    ],
+  });
+
+  const fieldBySel = new Map(fillable.map((f) => [f.selector, f]));
+  const items: WholeFormPlanItem[] = [];
+  for (const m of parsed.mappings ?? []) {
+    const field = fieldBySel.get(m.selector);
+    const val = typeof m.value === 'string' ? m.value.trim() : '';
+    if (!field || !val) continue;
+    items.push({
+      selector: field.selector,
+      label: field.label,
+      value: val,
+      is_ai_generated: m.is_ai_generated ?? true,
+    });
+  }
+
+  return {
+    summary:
+      parsed.summary?.trim() ||
+      (items.length > 0
+        ? `Here's my plan for ${items.length} box${items.length === 1 ? '' : 'es'} — review or tweak any value below before launching Laser Fill!`
+        : "I couldn't find confident matches for that instruction — try giving a bit more detail!"),
+    items,
+  };
 }
 
 /**

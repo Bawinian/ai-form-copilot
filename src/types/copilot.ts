@@ -27,6 +27,7 @@ export interface ScrapedField {
   type: string;
   tagName: 'input' | 'textarea' | 'select' | 'button';
   label: string;
+  description?: string;
   placeholder: string;
   autocomplete?: string;
   maxLength?: number;

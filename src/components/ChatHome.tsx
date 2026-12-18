@@ -22,6 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { useProjectedProgress } from '../hooks/useProjectedProgress';
 import { hapticSnap, hapticWarning } from '../services/androidFeel';
 import type { ProposedAction, SavedInfoItem } from '../services/chatRouter';
 import { copyScholarshipGroupShare } from '../services/groupShare';
@@ -100,6 +101,7 @@ interface ChatHomeProps {
   messages: ChatMessage[];
   activeCard: ActiveSubjectCard | null;
   activeCards?: ActiveSubjectCard[];
+  openTabUrl?: string;
   draft: string;
   isThinking: boolean;
   pendingSecureLabels?: string[];
@@ -193,6 +195,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
   messages,
   activeCard,
   activeCards,
+  openTabUrl,
   draft,
   isThinking,
   pendingSecureLabels = [],
@@ -456,6 +459,33 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
     onApproveAction(msgId, action);
   };
 
+  const continueStripRef = useRef<HTMLDivElement | null>(null);
+  const continueCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [stripCanLeft, setStripCanLeft] = useState(false);
+  const [stripCanRight, setStripCanRight] = useState(false);
+
+  const thinkingProgress = useProjectedProgress(
+    isThinking,
+    ['Understanding your message…', 'Checking your saved profile…', 'RapidFill Owl preparing reply…'],
+    2600
+  );
+
+  const normalizedOpenTabKey = React.useMemo(() => {
+    if (!openTabUrl) return '';
+    return openTabUrl.split('#')[0].split('?')[0].trim().toLowerCase().replace(/\/+$/, '');
+  }, [openTabUrl]);
+
+  const isCardLiveTab = React.useCallback(
+    (card: ActiveSubjectCard) => {
+      if (!normalizedOpenTabKey) return false;
+      const cardUrlNorm = (card.url || '').split('#')[0].split('?')[0].trim().toLowerCase().replace(/\/+$/, '');
+      if (cardUrlNorm && cardUrlNorm === normalizedOpenTabKey) return true;
+      const cardDom = card.domain.trim().toLowerCase().replace(/\/+$/, '');
+      return Boolean(cardDom && normalizedOpenTabKey.includes(cardDom));
+    },
+    [normalizedOpenTabKey]
+  );
+
   const sortedContinueCards = React.useMemo(() => {
     const byKey = new Map<string, ActiveSubjectCard>();
     const raw = [...(activeCards ?? []), ...(activeCard ? [activeCard] : [])];
@@ -470,6 +500,45 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
       (a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0)
     );
   }, [activeCards, activeCard]);
+
+  const updateContinueScrollArrows = React.useCallback(() => {
+    const el = continueStripRef.current;
+    if (!el) return;
+    setStripCanLeft(el.scrollLeft > 6);
+    setStripCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 6);
+  }, []);
+
+  useEffect(() => {
+    updateContinueScrollArrows();
+    const timer = window.setTimeout(updateContinueScrollArrows, 180);
+    window.addEventListener('resize', updateContinueScrollArrows);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', updateContinueScrollArrows);
+    };
+  }, [sortedContinueCards.length, updateContinueScrollArrows]);
+
+  // Auto-scroll smoothly to the card matching the user's currently open browser tab!
+  useEffect(() => {
+    if (!normalizedOpenTabKey || sortedContinueCards.length <= 1) return;
+    const match = sortedContinueCards.find((c) => isCardLiveTab(c));
+    if (!match) return;
+    const node = continueCardRefs.current[getSubjectCardKey(match)];
+    if (!node) return;
+    const timer = window.setTimeout(() => {
+      node.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      window.setTimeout(updateContinueScrollArrows, 320);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [normalizedOpenTabKey, sortedContinueCards, isCardLiveTab, updateContinueScrollArrows]);
+
+  const scrollContinueStrip = (delta: number) => {
+    const el = continueStripRef.current;
+    if (!el) return;
+    hapticSnap();
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+    window.setTimeout(updateContinueScrollArrows, 260);
+  };
 
   const handleClipboardImagePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -490,65 +559,113 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
 
   return (
     <div className="chat-screen screen-enter" onPaste={handleClipboardImagePaste}>
-      {/* High-Contrast Scrollable Multi-Application "Continue with ..." Strip (Sorted by Last Opened) */}
+      {/* High-Contrast Scrollable Multi-Application "Continue with ..." Strip (PC arrows + wheel + pulsing Live Tab cue!) */}
       {sortedContinueCards.length > 0 && (
-        <div
-          className={`continue-cards-strip ${sortedContinueCards.length > 1 ? 'has-multiple' : ''}`}
-          role="region"
-          aria-label="Continue your applications"
-        >
-          {sortedContinueCards.map((card, idx) => {
-            const cardKey = getSubjectCardKey(card);
-            const pct =
-              card.totalCount > 0
-                ? Math.min(100, Math.round((card.filledCount / card.totalCount) * 100))
-                : 0;
-            const isComplete = card.totalCount > 0 && card.filledCount >= card.totalCount;
-            return (
-              <div
-                key={cardKey}
-                className={`continue-app-card ${idx === 0 ? 'is-latest' : ''}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  hapticSnap();
-                  onOpenSubjectCard(false, cardKey);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+        <div className="continue-strip-shell">
+          {sortedContinueCards.length > 1 && stripCanLeft && (
+            <button
+              type="button"
+              className="continue-scroll-btn left"
+              aria-label="Scroll applications left"
+              title="Previous application"
+              onClick={() => scrollContinueStrip(-260)}
+            >
+              <ChevronLeft size={16} />
+            </button>
+          )}
+
+          <div
+            ref={continueStripRef}
+            className={`continue-cards-strip ${sortedContinueCards.length > 1 ? 'has-multiple' : ''}`}
+            role="region"
+            aria-label="Continue your applications"
+            onScroll={updateContinueScrollArrows}
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && continueStripRef.current) {
+                continueStripRef.current.scrollLeft += e.deltaY;
+                updateContinueScrollArrows();
+              }
+            }}
+          >
+            {sortedContinueCards.map((card, idx) => {
+              const cardKey = getSubjectCardKey(card);
+              const pct =
+                card.totalCount > 0
+                  ? Math.min(100, Math.round((card.filledCount / card.totalCount) * 100))
+                  : 0;
+              const isComplete = card.totalCount > 0 && card.filledCount >= card.totalCount;
+              const isLive = isCardLiveTab(card);
+              return (
+                <div
+                  key={cardKey}
+                  ref={(node) => {
+                    continueCardRefs.current[cardKey] = node;
+                  }}
+                  className={`continue-app-card ${idx === 0 ? 'is-latest' : ''} ${
+                    isLive ? 'is-live-tab' : ''
+                  }`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
                     hapticSnap();
                     onOpenSubjectCard(false, cardKey);
-                  }
-                }}
-              >
-                <div className="continue-app-avatar">
-                  <FormFillaMascot size={38} mood={isComplete ? 'celebrate' : 'idle'} />
-                </div>
-                <div className="continue-app-info">
-                  <div className="continue-app-kicker">Continue with</div>
-                  <div className="continue-app-title">{card.title}</div>
-                  <div className="continue-app-meta">
-                    <span>
-                      {card.totalCount > 0
-                        ? `${card.filledCount}/${card.totalCount} filled`
-                        : 'Ready to fill'}
-                    </span>
-                    {card.totalCount > 0 && (
-                      <div className="continue-app-progress-track">
-                        <div
-                          className="continue-app-progress-fill"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    )}
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      hapticSnap();
+                      onOpenSubjectCard(false, cardKey);
+                    }
+                  }}
+                >
+                  <div className="continue-app-avatar">
+                    <FormFillaMascot size={38} mood={isComplete ? 'celebrate' : 'idle'} />
                   </div>
+                  <div className="continue-app-info">
+                    <div className="continue-app-kicker-row">
+                      <span className="continue-app-kicker">Continue with</span>
+                      {isLive && (
+                        <span className="live-tab-pill">
+                          <span className="live-tab-dot" aria-hidden="true" />
+                          <span>Open tab</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="continue-app-title">{card.title}</div>
+                    <div className="continue-app-meta">
+                      <span>
+                        {card.totalCount > 0
+                          ? `${card.filledCount}/${card.totalCount} filled`
+                          : 'Ready to fill'}
+                      </span>
+                      {card.totalCount > 0 && (
+                        <div className="continue-app-progress-track">
+                          <div
+                            className="continue-app-progress-fill"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <span className="continue-app-arrow" aria-hidden="true">
+                    <ArrowRight size={17} />
+                  </span>
                 </div>
-                <span className="continue-app-arrow" aria-hidden="true">
-                  <ArrowRight size={17} />
-                </span>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+
+          {sortedContinueCards.length > 1 && stripCanRight && (
+            <button
+              type="button"
+              className="continue-scroll-btn right"
+              aria-label="Scroll applications right"
+              title="Next application"
+              onClick={() => scrollContinueStrip(260)}
+            >
+              <ChevronRight size={16} />
+            </button>
+          )}
         </div>
       )}
 
@@ -1079,7 +1196,21 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
 
         {isThinking && (
           <div className="msg-row assistant">
-            <div className="msg-bubble thinking-bubble">FormBuddy is typing…</div>
+            <div className="enlightened-progress-pill" role="status" aria-live="polite" style={{ maxWidth: 340 }}>
+              <span className="enlightened-spinner" aria-hidden="true" />
+              <div className="enlightened-progress-body">
+                <div className="enlightened-progress-top">
+                  <span>{thinkingProgress.stageText}</span>
+                  <strong>{thinkingProgress.percent}%</strong>
+                </div>
+                <div className="enlightened-progress-track">
+                  <div
+                    className="enlightened-progress-fill"
+                    style={{ width: `${thinkingProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         )}
         <div ref={endRef} />

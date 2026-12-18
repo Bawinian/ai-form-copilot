@@ -36,6 +36,7 @@ import {
   type FocusedFieldActionOptions,
 } from '../engine/domBridge';
 import { FormLaserPointer } from '../engine/laserPointer';
+import { useProjectedProgress } from '../hooks/useProjectedProgress';
 import { chatWithFormFillaField, runLayer2CoPilot } from '../services/aiCopilot';
 import { hapticSnap, hapticSuccess, hapticWarning } from '../services/androidFeel';
 import {
@@ -193,6 +194,11 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
   const [isLoadingPage, setIsLoadingPage] = useState(isLiveUrl);
   const [isAiScanning, setIsAiScanning] = useState(false);
   const [isAskingAi, setIsAskingAi] = useState(false);
+  const owlAskProgress = useProjectedProgress(
+    isAskingAi,
+    ['Reading box & written rules…', 'Checking your saved profile…', 'RapidFill Owl drafting answer…'],
+    2800
+  );
   const expanded = fullScreen;
   const [pageZoom, setPageZoom] = useState<1 | 0.75 | 0.5>(1);
 
@@ -2876,8 +2882,20 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
 
                             {isAskingAi && (
                               <div className="field-chat-msg assistant">
-                                <div className="field-chat-bubble thinking minimal-chat-bubble">
-                                  RapidFill Owl is thinking…
+                                <div className="enlightened-progress-pill" role="status" aria-live="polite">
+                                  <span className="enlightened-spinner" aria-hidden="true" />
+                                  <div className="enlightened-progress-body">
+                                    <div className="enlightened-progress-top">
+                                      <span>{owlAskProgress.stageText}</span>
+                                      <strong>{owlAskProgress.percent}%</strong>
+                                    </div>
+                                    <div className="enlightened-progress-track">
+                                      <div
+                                        className="enlightened-progress-fill"
+                                        style={{ width: `${owlAskProgress.percent}%` }}
+                                      />
+                                    </div>
+                                  </div>
                                 </div>
                               </div>
                             )}

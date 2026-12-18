@@ -213,6 +213,106 @@ function getAriaQuestionLabel(containerEl: HTMLElement, root: ParentNode): strin
   return 'Choose an option';
 }
 
+/**
+ * Recursively queries elements across light DOM and open Shadow DOMs
+ * (Workday, Salesforce, Web Components) while skipping RapidFill's own Shadow overlays.
+ */
+export function queryAllDeep<T extends Element>(root: ParentNode, selector: string): T[] {
+  const results: T[] = [];
+  const visit = (node: ParentNode) => {
+    try {
+      results.push(...Array.from(node.querySelectorAll<T>(selector)));
+    } catch {
+      // ignore invalid selector edge cases
+    }
+    const all = node.querySelectorAll('*');
+    for (let i = 0; i < all.length; i += 1) {
+      const el = all[i] as HTMLElement;
+      if (
+        el.shadowRoot &&
+        !el.hasAttribute('data-copilot-badge-layer') &&
+        el.id !== 'formbuddy-owl-peek-host'
+      ) {
+        visit(el.shadowRoot);
+      }
+    }
+  };
+  visit(root);
+  return results;
+}
+
+export function queryOneDeep<T extends Element>(root: ParentNode, selector: string): T | null {
+  try {
+    const direct = root.querySelector<T>(selector);
+    if (direct) return direct;
+  } catch {
+    return null;
+  }
+  const all = root.querySelectorAll('*');
+  for (let i = 0; i < all.length; i += 1) {
+    const el = all[i] as HTMLElement;
+    if (
+      el.shadowRoot &&
+      !el.hasAttribute('data-copilot-badge-layer') &&
+      el.id !== 'formbuddy-owl-peek-host'
+    ) {
+      const found = queryOneDeep<T>(el.shadowRoot, selector);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts written question descriptions, subtitles, format rules, and helper hints
+ * (Google Forms aria-describedby / .gubaDc, Bootstrap .form-text, <small>, etc.)
+ * so AI understands exact constraints (word limits, date formats, "Enter N/A", etc.).
+ */
+function getFieldDescription(el: HTMLElement, root: ParentNode, label: string): string | undefined {
+  const parts: string[] = [];
+  const normLabel = label.trim().toLowerCase();
+
+  const pushUnique = (raw: string) => {
+    const clean = cleanLabelText(raw);
+    if (!clean || clean.length < 3) return;
+    if (clean.toLowerCase() === normLabel) return;
+    if (/^(required|optional|\*|your answer|choose)$/i.test(clean)) return;
+    if (!parts.some((p) => p.toLowerCase() === clean.toLowerCase())) {
+      parts.push(clean);
+    }
+  };
+
+  // 1. Explicit aria-describedby (standard accessible forms + Google Forms!)
+  const describedBy = el.getAttribute('aria-describedby');
+  if (describedBy) {
+    for (const id of describedBy.split(/\s+/).filter(Boolean)) {
+      const refEl = queryOneDeep(root, `#${CSS.escape(id)}`);
+      if (refEl) pushUnique(readLabelTextWithoutBadges(refEl));
+    }
+  }
+
+  // 2. Google Forms question subtitle inside [role="listitem"]
+  const listItem = el.closest('[role="listitem"]');
+  if (listItem) {
+    const subEl = listItem.querySelector('.gubaDc, .cBGGJ, [class*="description"], [class*="subtitle"]');
+    if (subEl && !subEl.contains(el)) {
+      pushUnique(readLabelTextWithoutBadges(subEl));
+    }
+  }
+
+  // 3. Standard Bootstrap / portal helper text inside same form group
+  const group = el.closest('.form-group, .mb-3, .field, fieldset, [role="listitem"]');
+  if (group && parts.length === 0) {
+    const hint = group.querySelector('.form-text, .help-block, .field-hint, small');
+    if (hint && !hint.contains(el)) {
+      pushUnique(readLabelTextWithoutBadges(hint));
+    }
+  }
+
+  if (parts.length === 0) return undefined;
+  return parts.join(' • ').slice(0, 180);
+}
+
 function buildAriaSelector(el: HTMLElement, token: string): string {
   const id = el.getAttribute('id');
   if (id) return `#${CSS.escape(id)}`;
@@ -225,10 +325,9 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
   const rootVisible =
     typeof rootEl.getBoundingClientRect === 'function' && rootEl.getBoundingClientRect().width > 0;
 
-  const rawElements = Array.from(
-    root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-      'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="file"]), textarea, select'
-    )
+  const rawElements = queryAllDeep<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+    root,
+    'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="file"]), textarea, select'
   );
 
   const elements = rawElements.filter((el) => {
@@ -337,6 +436,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
     const isCheckable = inputType === 'checkbox' || inputType === 'radio';
 
     const resolvedLabel = getFieldLabel(el, root);
+    const resolvedDesc = getFieldDescription(el, root, resolvedLabel);
     fields.push({
       selector: buildUniqueSelector(el, index),
       id: el.id || '',
@@ -344,6 +444,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       type: inputType,
       tagName,
       label: resolvedLabel,
+      description: resolvedDesc,
       placeholder: el.getAttribute('placeholder') || '',
       autocomplete: el.getAttribute('autocomplete') || '',
       maxLength:
@@ -366,7 +467,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
   let ariaIdx = 0;
 
   // 1. ARIA Radio Groups (Google Forms Multiple Choice & Linear Scales)
-  Array.from(root.querySelectorAll<HTMLElement>('[role="radiogroup"]')).forEach((groupEl) => {
+  queryAllDeep<HTMLElement>(root, '[role="radiogroup"]').forEach((groupEl) => {
     if (groupEl.querySelector('input[type="radio"]')) return;
     if (rootVisible) {
       const rect = groupEl.getBoundingClientRect();
@@ -390,6 +491,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
     });
     const checked = groupChoices.find((c) => c.checked);
     const groupLabel = getAriaQuestionLabel(groupEl, root);
+    const groupDesc = getFieldDescription(groupEl, root, groupLabel);
     const rawHeading =
       groupEl.closest('[role="listitem"]')?.querySelector('[role="heading"]')?.textContent || '';
     fields.push({
@@ -399,6 +501,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       type: 'radio_group',
       tagName: 'input',
       label: groupLabel,
+      description: groupDesc,
       placeholder: '',
       required:
         groupEl.getAttribute('aria-required') === 'true' || /\*\s*$/.test(rawHeading.trim()),
@@ -444,6 +547,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
     });
     const checkedLabels = groupChoices.filter((c) => c.checked).map((c) => c.label);
     const groupLabel = getAriaQuestionLabel(containerEl, root);
+    const groupDesc = getFieldDescription(containerEl, root, groupLabel);
     const rawHeading = containerEl.querySelector('[role="heading"]')?.textContent || '';
     fields.push({
       selector: groupChoices[0].selector,
@@ -452,6 +556,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       type: groupChoices.length >= 2 ? 'checkbox_group' : 'checkbox',
       tagName: 'input',
       label: groupLabel,
+      description: groupDesc,
       placeholder: '',
       required:
         containerEl.getAttribute('aria-required') === 'true' || /\*\s*$/.test(rawHeading.trim()),
@@ -487,6 +592,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       (o) => o.getAttribute('aria-selected') === 'true' && (o.getAttribute('data-value') ?? '').trim()
     );
     const lbLabel = getAriaQuestionLabel(lbEl, root);
+    const lbDesc = getFieldDescription(lbEl, root, lbLabel);
     const rawHeading =
       lbEl.closest('[role="listitem"]')?.querySelector('[role="heading"]')?.textContent || '';
     fields.push({
@@ -496,6 +602,7 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       type: 'select-one',
       tagName: 'select',
       label: lbLabel,
+      description: lbDesc,
       placeholder: '',
       required:
         lbEl.getAttribute('aria-required') === 'true' || /\*\s*$/.test(rawHeading.trim()),
@@ -660,7 +767,7 @@ export function injectFieldValue(
       ) ?? field.groupChoices.find((c) => c.label.trim().toLowerCase().includes(value.trim().toLowerCase()));
 
     if (!targetChoice) return false;
-    const radioEl = root.querySelector<HTMLElement>(targetChoice.selector);
+    const radioEl = queryOneDeep<HTMLElement>(root, targetChoice.selector);
     if (!radioEl) return false;
 
     if (radioEl.tagName.toUpperCase() === 'INPUT') {
@@ -733,7 +840,7 @@ export function injectFieldValue(
     return anyMatched;
   }
 
-  const rawEl = root.querySelector<HTMLElement>(field.selector);
+  const rawEl = queryOneDeep<HTMLElement>(root, field.selector);
   if (!rawEl) return false;
 
   // Google Forms ARIA Listbox Dropdown (div[role="listbox"] -> div[role="option"][data-value])
@@ -877,7 +984,7 @@ export function clearActiveFieldHighlight(root: ParentNode): void {
 
 export function scrollAndHighlightField(root: ParentNode, selector: string): boolean {
   clearActiveFieldHighlight(root);
-  const el = root.querySelector<HTMLElement>(selector);
+  const el = queryOneDeep<HTMLElement>(root, selector);
   if (!el) return false;
 
   el.dataset.copilotPrevOutline = el.style.outline;
@@ -1198,7 +1305,7 @@ export function syncFieldNumberBadges(
   });
 
   fields.forEach((field, index) => {
-    const el = root.querySelector<HTMLElement>(field.selector);
+    const el = queryOneDeep<HTMLElement>(root, field.selector);
     let badge = badgeRoot.querySelector<HTMLElement>(
       `[data-copilot-badge="${CSS.escape(field.selector)}"]`
     );

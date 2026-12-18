@@ -169,6 +169,70 @@ document.addEventListener(
   true
 );
 
+// Multi-page wizard & SPA step detector (Google Forms Next page, Workday steps, etc.)
+let lastFormFingerprint = '';
+let mutationDebounceTimer: number | null = null;
+const computeFormFingerprint = (fields: ScrapedField[]): string =>
+  fields
+    .filter((f) => f.type !== 'submit')
+    .map((f) => `${f.selector}|${f.label}`)
+    .join(';;');
+
+function startMultiPageFormObserver(): void {
+  if (!document.body || typeof MutationObserver === 'undefined') return;
+  try {
+    const initial = scrapeFormFields(document.body);
+    lastFormFingerprint = computeFormFingerprint(initial);
+  } catch {
+    // ignore
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    // Ignore our own badge/laser overlay mutations
+    const isRelevant = mutations.some((m) => {
+      const target = m.target as HTMLElement | null;
+      if (!target) return false;
+      if (
+        target.id === BADGE_HOST_ID ||
+        target.hasAttribute?.('data-copilot-badge-layer') ||
+        target.hasAttribute?.('data-copilot-laser-layer')
+      ) {
+        return false;
+      }
+      return m.addedNodes.length > 0;
+    });
+    if (!isRelevant) return;
+
+    if (mutationDebounceTimer) window.clearTimeout(mutationDebounceTimer);
+    mutationDebounceTimer = window.setTimeout(() => {
+      mutationDebounceTimer = null;
+      if (!document.body) return;
+      const latest = scrapeFormFields(document.body);
+      const nextFp = computeFormFingerprint(latest);
+      const fillableCount = latest.filter((f) => f.type !== 'submit').length;
+      if (nextFp && nextFp !== lastFormFingerprint && fillableCount >= 1) {
+        lastFormFingerprint = nextFp;
+        cachedFields = latest;
+        if (fillableCount >= 2) mountPeekingOwlBadge();
+        try {
+          chrome.runtime.sendMessage({
+            type: 'PAGE_FORM_CHANGED',
+            fieldCount: fillableCount,
+            title: document.title,
+            url: location.href,
+          });
+        } catch {
+          // Side panel might be closed
+        }
+      }
+    }, 750);
+  });
+
+  observer.observe(document.body, { childList: true, subtree: true });
+}
+
+window.setTimeout(startMultiPageFormObserver, 1200);
+
 function mountPeekingOwlBadge(): void {
   if (document.getElementById(BADGE_HOST_ID)) return;
 

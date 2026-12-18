@@ -27,7 +27,14 @@ import { MemoryToast, type MemoryToastData } from '../src/components/MemoryToast
 import { MyInfoView } from '../src/components/MyInfoView';
 import { VaultSuggestionStrip } from '../src/components/VaultSuggestionStrip';
 import { useChatController } from '../src/hooks/useChatController';
-import { chatWithFormFillaField, runLayer2CoPilot } from '../src/services/aiCopilot';
+import { useProjectedProgress } from '../src/hooks/useProjectedProgress';
+import {
+  chatWithFormFillaField,
+  looksLikeWholeFormInstruction,
+  runLayer2CoPilot,
+  runWholeFormInstruction,
+  type WholeFormPlanItem,
+} from '../src/services/aiCopilot';
 import {
   formatValueForField,
   getRelevantVaultSuggestions,
@@ -67,6 +74,8 @@ interface FieldChatMsg {
   role: 'user' | 'assistant';
   text: string;
   filledValue?: string;
+  planItems?: WholeFormPlanItem[];
+  planStatus?: 'pending' | 'applied' | 'dismissed';
 }
 
 const HAS_CHROME_TABS =
@@ -247,6 +256,7 @@ const SidePanelApp: React.FC = () => {
   const [memoryToast, setMemoryToast] = useState<MemoryToastData | null>(null);
   const [stripFilter, setStripFilter] = useState<'all' | 'empty'>('all');
   const [jumperOpen, setJumperOpen] = useState(false);
+  const [newPageNotice, setNewPageNotice] = useState<{ count: number } | null>(null);
   const [linkedTabId, setLinkedTabId] = useState<number | null>(() => {
     const raw = new URLSearchParams(window.location.search).get('targetTabId');
     const parsed = raw ? Number(raw) : NaN;
@@ -258,6 +268,17 @@ const SidePanelApp: React.FC = () => {
   const hasSmartLandedRef = useRef(false);
   const pendingAutoFillTabIdRef = useRef<number | null>(null);
   const handleAutoFillNowRef = useRef<() => Promise<void>>(async () => {});
+
+  const scanProgress = useProjectedProgress(
+    isScanning,
+    ['Scanning form boxes & descriptions…', 'Matching your saved profile…', 'Launching purple laser…'],
+    2600
+  );
+  const aiProgress = useProjectedProgress(
+    isAskingAi,
+    ['Reading question & written rules…', 'Checking your saved details…', 'RapidFill Owl drafting answer…'],
+    2900
+  );
 
   // Keep side panel docked cleanly above soft keyboards (e.g. Edge Mobile Android)
   useEffect(() => {
@@ -545,14 +566,24 @@ const SidePanelApp: React.FC = () => {
       }
     };
 
-    // Two-way Page -> Extension live focus & value sync!
+    // Two-way Page -> Extension live focus, value & multi-page wizard sync!
     const handleRuntimeMessage = (
-      msg: { type?: string; selector?: string; value?: string },
+      msg: { type?: string; selector?: string; value?: string; fieldCount?: number },
       sender: chrome.runtime.MessageSender
     ) => {
       if (activeTabIdRef.current && sender.tab?.id && sender.tab.id !== activeTabIdRef.current) {
         return;
       }
+
+      if (msg?.type === 'PAGE_FORM_CHANGED' && typeof msg.fieldCount === 'number' && msg.fieldCount > 0) {
+        setAppliedMappings([]);
+        setFieldChats({});
+        setActiveIdx(0);
+        setNewPageNotice({ count: msg.fieldCount });
+        void scanActivePage();
+        return;
+      }
+
       if (!msg?.selector) return;
 
       if (msg.type === 'PAGE_FIELD_FOCUSED') {
@@ -777,6 +808,58 @@ const SidePanelApp: React.FC = () => {
     setAppliedMappings((prev) => prev.filter((m) => m.selector !== field.selector));
   };
 
+  const applyWholeFormPlan = async (
+    fieldSelector: string,
+    msgId: string,
+    items: WholeFormPlanItem[]
+  ) => {
+    const valid = items.filter((it) => it.value.trim().length > 0);
+    if (valid.length === 0) return;
+
+    const hydrated: HydratedFieldMapping[] = valid.map((it) => {
+      const hydratedVal = hydrateTokenString(it.value, vault).value;
+      return {
+        selector: it.selector,
+        value: it.value,
+        tokenizedValue: it.value,
+        hydratedValue: hydratedVal,
+        confidence: 0.95,
+        is_ai_generated: it.is_ai_generated,
+        source: it.is_ai_generated ? 'layer2_ai' : 'layer1_vault',
+        label: it.label,
+      };
+    });
+
+    setIsScanning(true);
+    try {
+      let confirmed = hydrated;
+      if (HAS_CHROME_TABS) {
+        const tabId = await getActiveTabId();
+        if (tabId) {
+          const res = await sendToTab(tabId, { type: 'APPLY_MAPPINGS', mappings: hydrated });
+          if (res?.ok && Array.isArray(res.appliedSelectors)) {
+            const okSet = new Set<string>(res.appliedSelectors);
+            confirmed = hydrated.filter((m) => okSet.has(m.selector));
+          }
+        }
+      }
+      setAppliedMappings((prev) => {
+        const bySel = new Map(prev.map((m) => [m.selector, m]));
+        for (const m of confirmed) bySel.set(m.selector, m);
+        return Array.from(bySel.values());
+      });
+      setFieldChats((prev) => ({
+        ...prev,
+        [fieldSelector]: (prev[fieldSelector] ?? []).map((m) =>
+          m.id === msgId ? { ...m, planItems: items, planStatus: 'applied' } : m
+        ),
+      }));
+      setStatusMsg(`⚡ Purple Laser filled ${confirmed.length} box${confirmed.length === 1 ? '' : 'es'} from your confirmed plan!`);
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
   const sendFieldChat = async (question: string) => {
     const field = allFields[activeIdx];
     const q = question.trim();
@@ -791,6 +874,23 @@ const SidePanelApp: React.FC = () => {
     setIsAskingAi(true);
 
     try {
+      // Whole-form AI instruction ("fill everything you can find about X podcast", "fill all boxes...")
+      if (looksLikeWholeFormInstruction(q) && allFields.filter((f) => f.type !== 'submit').length > 1) {
+        const plan = await runWholeFormInstruction(allFields, q, vault, settings, pageTitle);
+        const aiMsg: FieldChatMsg = {
+          id: `${Date.now()}-plan`,
+          role: 'assistant',
+          text: plan.summary,
+          planItems: plan.items.length > 0 ? plan.items : undefined,
+          planStatus: plan.items.length > 0 ? 'pending' : undefined,
+        };
+        setFieldChats((prev) => ({
+          ...prev,
+          [field.selector]: [...(prev[field.selector] ?? []), aiMsg],
+        }));
+        return;
+      }
+
       const existingVal =
         appliedMappings.find((m) => m.selector === field.selector)?.hydratedValue ?? '';
       const res = await chatWithFormFillaField({
@@ -1443,6 +1543,7 @@ const SidePanelApp: React.FC = () => {
           messages={chat.activeThread.messages}
           activeCard={chat.activeThread.activeCard}
           activeCards={getThreadCardsSorted(chat.activeThread)}
+          openTabUrl={pageUrl}
           draft={chat.activeThread.draft}
           isThinking={chat.isThinking}
           pendingSecureLabels={(chat.activeThread.pendingMissingFields ?? [])
@@ -1590,17 +1691,20 @@ const SidePanelApp: React.FC = () => {
             </>
           )}
 
-          {/* Primary Hero CTA: ⚡ Laser Fill */}
+          {/* Primary Hero CTA: ⚡ Laser Fill (with Enlightened Projected % Progress) */}
           <button
             type="button"
             className={`ext-hero-laser-btn ${totalCount > 0 && filledCount >= totalCount ? 'is-complete' : ''}`}
             disabled={isScanning || totalCount === 0}
-            onClick={() => void handleAutoFillNow()}
+            onClick={() => {
+              setNewPageNotice(null);
+              void handleAutoFillNow();
+            }}
           >
             <Zap size={16} />
             <span>
               {isScanning
-                ? 'Laser Filling Form…'
+                ? `${scanProgress.stageText} ${scanProgress.percent}%`
                 : totalCount === 0
                   ? 'Scan a Form to Laser Fill'
                   : filledCount === 0
@@ -1611,6 +1715,35 @@ const SidePanelApp: React.FC = () => {
             </span>
             {!isScanning && totalCount > 0 && <ArrowRight size={15} />}
           </button>
+
+          {/* Multi-Page Wizard Auto-Detection Banner (Google Forms Page 2, Workday steps, etc.) */}
+          {newPageNotice && (
+            <div className="ext-newpage-banner">
+              <span>
+                ✨ <strong>New page detected</strong> ({newPageNotice.count} boxes ready)
+              </span>
+              <div className="ext-newpage-actions">
+                <button
+                  type="button"
+                  className="ext-dup-btn primary"
+                  onClick={() => {
+                    setNewPageNotice(null);
+                    void handleAutoFillNow();
+                  }}
+                >
+                  ⚡ Laser Fill
+                </button>
+                <button
+                  type="button"
+                  className="ext-status-close"
+                  aria-label="Dismiss new page notice"
+                  onClick={() => setNewPageNotice(null)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Duplicate Link / Previous Session Awareness Strip */}
           {(duplicateTabs.length > 0 || (savedForUrlCount > 0 && filledCount === 0)) && (
@@ -1751,13 +1884,103 @@ const SidePanelApp: React.FC = () => {
                         ) : (
                           <span>{m.text}</span>
                         )}
+
+                        {m.planItems && m.planItems.length > 0 && (
+                          <div className="whole-form-plan-card">
+                            {m.planStatus === 'applied' ? (
+                              <div className="whole-form-plan-done">
+                                ✓ Confirmed &amp; Laser Filled {m.planItems.length} box
+                                {m.planItems.length === 1 ? '' : 'es'}!
+                              </div>
+                            ) : m.planStatus === 'dismissed' ? (
+                              <div className="whole-form-plan-dismissed">Plan skipped — nothing changed.</div>
+                            ) : (
+                              <>
+                                <div className="whole-form-plan-rows">
+                                  {m.planItems.map((item, idx) => (
+                                    <div key={item.selector} className="whole-form-plan-row">
+                                      <span className="whole-form-plan-label">{item.label}</span>
+                                      <input
+                                        type="text"
+                                        value={item.value}
+                                        onChange={(e) => {
+                                          const nextVal = e.target.value;
+                                          setFieldChats((prev) => ({
+                                            ...prev,
+                                            [currentField.selector]: (
+                                              prev[currentField.selector] ?? []
+                                            ).map((msg) =>
+                                              msg.id === m.id && msg.planItems
+                                                ? {
+                                                    ...msg,
+                                                    planItems: msg.planItems.map((pi, piIdx) =>
+                                                      piIdx === idx ? { ...pi, value: nextVal } : pi
+                                                    ),
+                                                  }
+                                                : msg
+                                            ),
+                                          }));
+                                        }}
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+                                <div className="whole-form-plan-actions">
+                                  <button
+                                    type="button"
+                                    className="laser-fill-primary-btn whole-form-confirm-btn"
+                                    disabled={isScanning}
+                                    onClick={() =>
+                                      void applyWholeFormPlan(
+                                        currentField.selector,
+                                        m.id,
+                                        m.planItems!
+                                      )
+                                    }
+                                  >
+                                    <Zap size={13} />
+                                    <span>Confirm &amp; Laser Fill ({m.planItems.length})</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ic-skip-btn"
+                                    onClick={() =>
+                                      setFieldChats((prev) => ({
+                                        ...prev,
+                                        [currentField.selector]: (
+                                          prev[currentField.selector] ?? []
+                                        ).map((msg) =>
+                                          msg.id === m.id ? { ...msg, planStatus: 'dismissed' } : msg
+                                        ),
+                                      }))
+                                    }
+                                  >
+                                    Dismiss
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
                   {isAskingAi && (
                     <div className="field-chat-msg assistant">
-                      <div className="field-chat-bubble thinking minimal-chat-bubble">
-                        RapidFill Owl is thinking…
+                      <div className="enlightened-progress-pill" role="status" aria-live="polite">
+                        <span className="enlightened-spinner" aria-hidden="true" />
+                        <div className="enlightened-progress-body">
+                          <div className="enlightened-progress-top">
+                            <span>{aiProgress.stageText}</span>
+                            <strong>{aiProgress.percent}%</strong>
+                          </div>
+                          <div className="enlightened-progress-track">
+                            <div
+                              className="enlightened-progress-fill"
+                              style={{ width: `${aiProgress.percent}%` }}
+                            />
+                          </div>
+                        </div>
                       </div>
                     </div>
                   )}
