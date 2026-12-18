@@ -1026,6 +1026,14 @@ export const SubjectCardWorkspace: React.FC<SubjectCardWorkspaceProps> = ({
     setProxyHtml(null);
     autoFillConsumedRef.current = false;
 
+    if (/docs\.google\.com\/forms|forms\.gle\//i.test(url)) {
+      setLoadError(
+        'Google Forms blocks embedded previews (CORS). Open it in a real browser tab with the RapidFill Extension for full Laser Fill on text, multiple choice, checkboxes & dropdowns!'
+      );
+      setIsLoadingPage(false);
+      return;
+    }
+
     fetchExternalFormHtml({ url })
       .then(({ html, finalUrl }) => {
         if (!cancelled) {

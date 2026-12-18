@@ -184,6 +184,42 @@ export function extractPageTitleHint(root: ParentNode): string {
   return (h1 || title).slice(0, 120);
 }
 
+function triggerAriaClick(el: HTMLElement): void {
+  const view = el.ownerDocument?.defaultView ?? window;
+  el.dispatchEvent(new view.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  el.dispatchEvent(new view.MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+  el.dispatchEvent(new view.MouseEvent('click', { bubbles: true, cancelable: true }));
+}
+
+function getAriaQuestionLabel(containerEl: HTMLElement, root: ParentNode): string {
+  const labelledBy = containerEl.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const firstId = labelledBy.split(/\s+/).filter(Boolean)[0];
+    if (firstId) {
+      const lbl = readLabelTextWithoutBadges(root.querySelector(`#${CSS.escape(firstId)}`));
+      if (lbl) return lbl;
+    }
+  }
+  const ariaLabel = containerEl.getAttribute('aria-label');
+  if (ariaLabel?.trim()) return cleanLabelText(ariaLabel);
+
+  // Google Forms wraps each question card in [role="listitem"] with a [role="heading"]
+  const listItem = containerEl.closest('[role="listitem"]');
+  if (listItem) {
+    const heading = listItem.querySelector('[role="heading"], h1, h2, h3, h4');
+    const headingTxt = readLabelTextWithoutBadges(heading);
+    if (headingTxt) return headingTxt;
+  }
+  return 'Choose an option';
+}
+
+function buildAriaSelector(el: HTMLElement, token: string): string {
+  const id = el.getAttribute('id');
+  if (id) return `#${CSS.escape(id)}`;
+  el.setAttribute('data-copilot-aria', token);
+  return `[data-copilot-aria="${token}"]`;
+}
+
 export function scrapeFormFields(root: ParentNode): ScrapedField[] {
   const rootEl = root as HTMLElement;
   const rootVisible =
@@ -324,6 +360,161 @@ export function scrapeFormFields(root: ParentNode): ScrapedField[] {
       selectOptions,
       checked: isCheckable ? (el as HTMLInputElement).checked : undefined,
     });
+  });
+
+  // ---- ARIA / Google Forms Custom Controls (div[role="radiogroup"], div[role="checkbox"], div[role="listbox"]) ----
+  let ariaIdx = 0;
+
+  // 1. ARIA Radio Groups (Google Forms Multiple Choice & Linear Scales)
+  Array.from(root.querySelectorAll<HTMLElement>('[role="radiogroup"]')).forEach((groupEl) => {
+    if (groupEl.querySelector('input[type="radio"]')) return;
+    if (rootVisible) {
+      const rect = groupEl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+    }
+    const radioEls = Array.from(groupEl.querySelectorAll<HTMLElement>('[role="radio"]')).filter(
+      (r) => !rootVisible || (r.getBoundingClientRect().width > 0 && r.getBoundingClientRect().height > 0)
+    );
+    if (radioEls.length === 0) return;
+
+    const groupChoices = radioEls.map((r, rIdx) => {
+      const sel = buildAriaSelector(r, `rg-${ariaIdx}-${rIdx}`);
+      const rawVal = r.getAttribute('data-value') || r.getAttribute('aria-label') || readLabelTextWithoutBadges(r);
+      const label = cleanLabelText(r.getAttribute('aria-label') || rawVal || `Option ${rIdx + 1}`);
+      return {
+        selector: sel,
+        value: rawVal || label,
+        label,
+        checked: r.getAttribute('aria-checked') === 'true',
+      };
+    });
+    const checked = groupChoices.find((c) => c.checked);
+    const groupLabel = getAriaQuestionLabel(groupEl, root);
+    const rawHeading =
+      groupEl.closest('[role="listitem"]')?.querySelector('[role="heading"]')?.textContent || '';
+    fields.push({
+      selector: groupChoices[0].selector,
+      id: groupEl.id || '',
+      name: `aria_rg_${ariaIdx}`,
+      type: 'radio_group',
+      tagName: 'input',
+      label: groupLabel,
+      placeholder: '',
+      required:
+        groupEl.getAttribute('aria-required') === 'true' || /\*\s*$/.test(rawHeading.trim()),
+      currentValue: checked?.label || '',
+      options: groupChoices.map((c) => c.label),
+      selectOptions: groupChoices.map((c) => ({ value: c.value, label: c.label })),
+      groupName: `aria_rg_${ariaIdx}`,
+      groupChoices,
+      checked: Boolean(checked),
+    });
+    ariaIdx += 1;
+  });
+
+  // 2. ARIA Checkbox Groups (Google Forms Checkboxes inside [role="list"] / [role="listitem"])
+  const handledAriaCheckboxes = new Set<HTMLElement>();
+  const checkboxContainers = Array.from(
+    root.querySelectorAll<HTMLElement>('[role="listitem"], [role="group"]')
+  );
+  checkboxContainers.forEach((containerEl) => {
+    const cbEls = Array.from(containerEl.querySelectorAll<HTMLElement>('[role="checkbox"]')).filter(
+      (cb) =>
+        !handledAriaCheckboxes.has(cb) &&
+        !cb.querySelector('input[type="checkbox"]') &&
+        (!rootVisible || (cb.getBoundingClientRect().width > 0 && cb.getBoundingClientRect().height > 0))
+    );
+    if (cbEls.length === 0) return;
+    cbEls.forEach((cb) => handledAriaCheckboxes.add(cb));
+
+    const groupChoices = cbEls.map((cb, cIdx) => {
+      const sel = buildAriaSelector(cb, `cg-${ariaIdx}-${cIdx}`);
+      const rawVal =
+        cb.getAttribute('data-answer-value') ||
+        cb.getAttribute('data-value') ||
+        cb.getAttribute('aria-label') ||
+        readLabelTextWithoutBadges(cb);
+      const label = cleanLabelText(cb.getAttribute('aria-label') || rawVal || `Option ${cIdx + 1}`);
+      return {
+        selector: sel,
+        value: rawVal || label,
+        label,
+        checked: cb.getAttribute('aria-checked') === 'true',
+      };
+    });
+    const checkedLabels = groupChoices.filter((c) => c.checked).map((c) => c.label);
+    const groupLabel = getAriaQuestionLabel(containerEl, root);
+    const rawHeading = containerEl.querySelector('[role="heading"]')?.textContent || '';
+    fields.push({
+      selector: groupChoices[0].selector,
+      id: containerEl.id || '',
+      name: `aria_cg_${ariaIdx}`,
+      type: groupChoices.length >= 2 ? 'checkbox_group' : 'checkbox',
+      tagName: 'input',
+      label: groupLabel,
+      placeholder: '',
+      required:
+        containerEl.getAttribute('aria-required') === 'true' || /\*\s*$/.test(rawHeading.trim()),
+      currentValue: checkedLabels.join(', '),
+      options: groupChoices.map((c) => c.label),
+      selectOptions: groupChoices.map((c) => ({ value: c.value, label: c.label })),
+      groupName: `aria_cg_${ariaIdx}`,
+      groupChoices,
+      checked: checkedLabels.length > 0,
+    });
+    ariaIdx += 1;
+  });
+
+  // 3. ARIA Listboxes (Google Forms Dropdowns)
+  Array.from(root.querySelectorAll<HTMLElement>('[role="listbox"]')).forEach((lbEl) => {
+    if (lbEl.closest('nav, header, footer, [role="navigation"]')) return;
+    if (rootVisible) {
+      const rect = lbEl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+    }
+    const optEls = Array.from(lbEl.querySelectorAll<HTMLElement>('[role="option"]'));
+    const selectOptions = optEls
+      .map((o) => {
+        const val = (o.getAttribute('data-value') ?? '').trim();
+        const lbl = cleanLabelText(o.textContent || val);
+        return { value: val, label: lbl };
+      })
+      .filter((o) => o.value.length > 0);
+    if (selectOptions.length === 0) return;
+
+    const sel = buildAriaSelector(lbEl, `lb-${ariaIdx}`);
+    const selectedOpt = optEls.find(
+      (o) => o.getAttribute('aria-selected') === 'true' && (o.getAttribute('data-value') ?? '').trim()
+    );
+    const lbLabel = getAriaQuestionLabel(lbEl, root);
+    const rawHeading =
+      lbEl.closest('[role="listitem"]')?.querySelector('[role="heading"]')?.textContent || '';
+    fields.push({
+      selector: sel,
+      id: lbEl.id || '',
+      name: `aria_lb_${ariaIdx}`,
+      type: 'select-one',
+      tagName: 'select',
+      label: lbLabel,
+      placeholder: '',
+      required:
+        lbEl.getAttribute('aria-required') === 'true' || /\*\s*$/.test(rawHeading.trim()),
+      currentValue: selectedOpt ? (selectedOpt.getAttribute('data-value') ?? '').trim() : '',
+      options: selectOptions.map((o) => o.label),
+      selectOptions,
+    });
+    ariaIdx += 1;
+  });
+
+  // Sort all scraped fields strictly in natural visual DOM order so #1, #2, #3... match page layout!
+  fields.sort((a, b) => {
+    const elA = root.querySelector(a.selector);
+    const elB = root.querySelector(b.selector);
+    if (!elA || !elB || elA === elB) return 0;
+    const pos = elA.compareDocumentPosition(elB);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
   });
 
   // Always mark the primary Submit button as the LAST numbered item on the form (never auto-clicked!)
@@ -469,19 +660,30 @@ export function injectFieldValue(
       ) ?? field.groupChoices.find((c) => c.label.trim().toLowerCase().includes(value.trim().toLowerCase()));
 
     if (!targetChoice) return false;
-    const radioEl = root.querySelector<HTMLInputElement>(targetChoice.selector);
+    const radioEl = root.querySelector<HTMLElement>(targetChoice.selector);
     if (!radioEl) return false;
 
-    const view = radioEl.ownerDocument?.defaultView ?? window;
-    radioEl.checked = true;
-    radioEl.dispatchEvent(new view.Event('click', { bubbles: true }));
-    radioEl.dispatchEvent(new view.Event('input', { bubbles: true }));
-    radioEl.dispatchEvent(new view.Event('change', { bubbles: true }));
+    if (radioEl.tagName.toUpperCase() === 'INPUT') {
+      const inputEl = radioEl as HTMLInputElement;
+      const view = inputEl.ownerDocument?.defaultView ?? window;
+      inputEl.checked = true;
+      inputEl.dispatchEvent(new view.Event('click', { bubbles: true }));
+      inputEl.dispatchEvent(new view.Event('input', { bubbles: true }));
+      inputEl.dispatchEvent(new view.Event('change', { bubbles: true }));
+    } else {
+      // Google Forms / ARIA div[role="radio"] requires mousedown + mouseup + click for JsAction sync
+      if (radioEl.getAttribute('aria-checked') !== 'true') {
+        triggerAriaClick(radioEl);
+      }
+      radioEl.style.boxShadow = isAiGenerated
+        ? '0 0 0 2px rgba(245, 158, 11, 0.55)'
+        : '0 0 0 2px rgba(16, 185, 129, 0.55)';
+    }
     radioEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
     return true;
   }
 
-  if (field.type === 'checkbox_group' && field.groupChoices?.length) {
+  if ((field.type === 'checkbox_group' || (field.type === 'checkbox' && field.groupChoices?.length)) && field.groupChoices?.length) {
     const wantedItems = value
       .split(/\s*,\s*/)
       .map((s) => s.trim())
@@ -489,20 +691,38 @@ export function injectFieldValue(
     const wantedValues = new Set(
       wantedItems.map((item) => resolveOptionValue(item, field.selectOptions).toLowerCase())
     );
+    const isSingleCheckTrue =
+      field.groupChoices.length === 1 && /^(true|yes|1|on|checked)$/i.test(value.trim());
 
     let anyMatched = false;
     for (const choice of field.groupChoices) {
-      const cbEl = root.querySelector<HTMLInputElement>(choice.selector);
+      const cbEl = root.querySelector<HTMLElement>(choice.selector);
       if (!cbEl) continue;
       const shouldCheck =
+        isSingleCheckTrue ||
         wantedValues.has(choice.value.trim().toLowerCase()) ||
         wantedValues.has(choice.label.trim().toLowerCase());
-      const view = cbEl.ownerDocument?.defaultView ?? window;
-      if (cbEl.checked !== shouldCheck) {
-        cbEl.checked = shouldCheck;
-        cbEl.dispatchEvent(new view.Event('click', { bubbles: true }));
-        cbEl.dispatchEvent(new view.Event('change', { bubbles: true }));
+
+      if (cbEl.tagName.toUpperCase() === 'INPUT') {
+        const inputEl = cbEl as HTMLInputElement;
+        const view = inputEl.ownerDocument?.defaultView ?? window;
+        if (inputEl.checked !== shouldCheck) {
+          inputEl.checked = shouldCheck;
+          inputEl.dispatchEvent(new view.Event('click', { bubbles: true }));
+          inputEl.dispatchEvent(new view.Event('change', { bubbles: true }));
+        }
+      } else {
+        const isChecked = cbEl.getAttribute('aria-checked') === 'true';
+        if (isChecked !== shouldCheck) {
+          triggerAriaClick(cbEl);
+        }
+        cbEl.style.boxShadow = shouldCheck
+          ? isAiGenerated
+            ? '0 0 0 2px rgba(245, 158, 11, 0.55)'
+            : '0 0 0 2px rgba(16, 185, 129, 0.55)'
+          : '';
       }
+
       if (shouldCheck) {
         cbEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
         anyMatched = true;
@@ -513,11 +733,43 @@ export function injectFieldValue(
     return anyMatched;
   }
 
-  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    field.selector
+  const rawEl = root.querySelector<HTMLElement>(field.selector);
+  if (!rawEl) return false;
+
+  // Google Forms ARIA Listbox Dropdown (div[role="listbox"] -> div[role="option"][data-value])
+  if (rawEl.getAttribute('role') === 'listbox') {
+    const resolved = resolveOptionValue(value, field.selectOptions);
+    const targetLower = resolved.trim().toLowerCase();
+    const matchOption = (container: ParentNode) =>
+      Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).find((o) => {
+        const dv = (o.getAttribute('data-value') ?? '').trim().toLowerCase();
+        const txt = cleanLabelText(o.textContent || '').toLowerCase();
+        return Boolean(dv) && (dv === targetLower || txt === targetLower);
+      });
+
+    triggerAriaClick(rawEl);
+    const doc = rawEl.ownerDocument ?? document;
+    const directOpt = matchOption(rawEl) ?? matchOption(doc);
+    if (directOpt) {
+      window.setTimeout(() => {
+        const openOpt = matchOption(doc) ?? directOpt;
+        triggerAriaClick(openOpt);
+      }, 60);
+      rawEl.style.borderColor = isAiGenerated ? '#F59E0B' : '#10B981';
+      rawEl.style.boxShadow = isAiGenerated
+        ? '0 0 0 2px rgba(245, 158, 11, 0.28)'
+        : '0 0 0 2px rgba(16, 185, 129, 0.28)';
+      rawEl.dataset.copilotStatus = isAiGenerated ? 'ai' : 'vault';
+      return true;
+    }
+    return false;
+  }
+
+  return injectInputValue(
+    rawEl as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+    value,
+    isAiGenerated
   );
-  if (!el) return false;
-  return injectInputValue(el, value, isAiGenerated);
 }
 
 export function clearInputValue(
@@ -556,17 +808,31 @@ export function clearInputValue(
 }
 
 export function clearFieldValue(root: ParentNode, field: ScrapedField): void {
-  if ((field.type === 'radio_group' || field.type === 'checkbox_group') && field.groupChoices?.length) {
+  if ((field.type === 'radio_group' || field.type === 'checkbox_group' || (field.type === 'checkbox' && field.groupChoices?.length)) && field.groupChoices?.length) {
     for (const choice of field.groupChoices) {
-      const inputEl = root.querySelector<HTMLInputElement>(choice.selector);
-      if (inputEl) clearInputValue(inputEl);
+      const el = root.querySelector<HTMLElement>(choice.selector);
+      if (!el) continue;
+      if (el.tagName.toUpperCase() === 'INPUT') {
+        clearInputValue(el as HTMLInputElement);
+      } else {
+        if (el.getAttribute('role') === 'checkbox' && el.getAttribute('aria-checked') === 'true') {
+          triggerAriaClick(el);
+        }
+        el.style.boxShadow = '';
+        delete el.dataset.copilotStatus;
+      }
     }
     return;
   }
-  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    field.selector
-  );
-  if (el) clearInputValue(el);
+  const el = root.querySelector<HTMLElement>(field.selector);
+  if (!el) return;
+  if (el.getAttribute('role') === 'listbox') {
+    el.style.borderColor = '';
+    el.style.boxShadow = '';
+    delete el.dataset.copilotStatus;
+    return;
+  }
+  clearInputValue(el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement);
 }
 
 export function applyHydratedMappings(
@@ -657,14 +923,17 @@ export function findPrimarySubmitButton(root: ParentNode): HTMLElement | null {
     root.querySelectorAll<HTMLElement>('button[type="submit"], input[type="submit"]')
   ).filter(isVisibleButton);
 
-  // 2. Semantic submit/next/finish/apply/check buttons inside forms or main content
+  // 2. Semantic submit/next/finish/apply/check buttons (including Google Forms div[role="button"]!)
   const semanticBtns = Array.from(
-    root.querySelectorAll<HTMLElement>('form button, form input[type="button"], form a[role="button"], button')
+    root.querySelectorAll<HTMLElement>(
+      'form button, form input[type="button"], form [role="button"], button'
+    )
   ).filter((el) => {
     if (!isVisibleButton(el)) return false;
     if (el.closest('nav, header, footer, #topnav, #pagetop, .topnav')) return false;
-    const txt = ((el as HTMLInputElement).value || el.textContent || '').trim();
-    return /\b(submit|next|send|continue|finish|apply|check\s*answer|confirm|order|save|complete)\b/i.test(
+    const txt = ((el as HTMLInputElement).value || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (/^(clear\s*form|reset|back|previous|cancel|learn\s*more|sign\s*in)$/i.test(txt)) return false;
+    return /\b(submit|next|send|continue|finish|apply|check\s*answer|confirm|order|save|complete)\b|送信|次へ/i.test(
       txt
     );
   });

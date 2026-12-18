@@ -71,26 +71,38 @@ function findScrapedFieldForEl(el: HTMLElement): ScrapedField | undefined {
 function readDomValueForField(field: ScrapedField): string {
   const root = document.body ?? document;
   if (field.type === 'radio_group' && field.groupChoices?.length) {
-    const picked = field.groupChoices.find(
-      (c) => Boolean(root.querySelector<HTMLInputElement>(c.selector)?.checked)
-    );
+    const picked = field.groupChoices.find((c) => {
+      const node = root.querySelector<HTMLElement>(c.selector);
+      if (!node) return false;
+      return node.tagName.toUpperCase() === 'INPUT'
+        ? Boolean((node as HTMLInputElement).checked)
+        : node.getAttribute('aria-checked') === 'true';
+    });
     return picked ? picked.label : '';
   }
-  if (field.type === 'checkbox_group' && field.groupChoices?.length) {
+  if ((field.type === 'checkbox_group' || (field.type === 'checkbox' && field.groupChoices?.length)) && field.groupChoices?.length) {
     return field.groupChoices
-      .filter((c) => Boolean(root.querySelector<HTMLInputElement>(c.selector)?.checked))
+      .filter((c) => {
+        const node = root.querySelector<HTMLElement>(c.selector);
+        if (!node) return false;
+        return node.tagName.toUpperCase() === 'INPUT'
+          ? Boolean((node as HTMLInputElement).checked)
+          : node.getAttribute('aria-checked') === 'true';
+      })
       .map((c) => c.label)
       .join(', ');
   }
-  const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    field.selector
-  );
+  const el = root.querySelector<HTMLElement>(field.selector);
   if (!el) return '';
+  if (el.getAttribute('role') === 'listbox') {
+    const selOpt = el.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+    return (selOpt?.getAttribute('data-value') || '').trim();
+  }
   const isCheck =
     el.tagName.toUpperCase() === 'INPUT' &&
     ['checkbox', 'radio'].includes((el as HTMLInputElement).type.toLowerCase());
-  if (isCheck) return (el as HTMLInputElement).checked ? el.value || 'true' : '';
-  return el.value || '';
+  if (isCheck) return (el as HTMLInputElement).checked ? (el as HTMLInputElement).value || 'true' : '';
+  return (el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value || '';
 }
 
 let focusSyncTimer: number | null = null;
