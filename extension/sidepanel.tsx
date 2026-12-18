@@ -312,6 +312,7 @@ const SidePanelApp: React.FC = () => {
   allFieldsRef.current = allFields;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
+  const activeFrameIdRef = useRef<number>(0);
   const pageUrlRef = useRef(pageUrl);
   pageUrlRef.current = pageUrl;
 
@@ -359,21 +360,84 @@ const SidePanelApp: React.FC = () => {
     return t?.id ?? null;
   };
 
-  // Auto-injects content.js if the tab was open before reload
-  const sendToTab = useCallback(async (tabId: number, payload: unknown): Promise<any> => {
-    if (!HAS_CHROME_TABS) return { ok: true };
+  // Inspect all frames (including embedded Jotform / Typeform / HubSpot / Greenhouse iframes)
+  // and return the frameId with the strongest visible form signal.
+  const pickBestFormFrameId = useCallback(async (tabId: number): Promise<number> => {
+    if (!HAS_CHROME_TABS || typeof chrome.scripting?.executeScript !== 'function') return 0;
     try {
-      return await chrome.tabs.sendMessage(tabId, payload);
-    } catch {
-      try {
-        await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
-        await new Promise((r) => window.setTimeout(r, 140));
-        return await chrome.tabs.sendMessage(tabId, payload);
-      } catch {
-        return null;
+      const results = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => {
+          const w = window.innerWidth || 0;
+          const h = window.innerHeight || 0;
+          if (w < 160 || h < 100) return { score: 0, isTop: window === window.top };
+          const controls = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              'input:not([type="hidden"]), textarea, select, [role="radiogroup"], [role="listbox"], [role="checkbox"]'
+            )
+          );
+          let visibleInputs = 0;
+          let visibleInForm = 0;
+          for (const el of controls) {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const style = window.getComputedStyle(el);
+            if (style.visibility === 'hidden' || style.display === 'none') continue;
+            visibleInputs += 1;
+            if (el.closest('form')) visibleInForm += 1;
+          }
+          const hasSubmit = Boolean(
+            document.querySelector(
+              'button[type="submit"], input[type="submit"], [role="button"][aria-label*="Submit" i]'
+            )
+          );
+          const isTop = window === window.top;
+          const score =
+            visibleInForm * 4 +
+            visibleInputs * 2 +
+            (hasSubmit && visibleInputs > 0 ? 6 : 0) +
+            (!isTop && visibleInForm >= 3 ? 8 : 0);
+          return { score, isTop, visibleInputs, visibleInForm };
+        },
+      });
+
+      let bestFrameId = 0;
+      let bestScore = -1;
+      for (const item of results) {
+        const score = Number(item.result?.score ?? 0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestFrameId = item.frameId;
+        }
       }
+      return bestFrameId;
+    } catch {
+      return 0;
     }
   }, []);
+
+  // Auto-injects content.js into the winning frame (top page OR embedded form iframe!)
+  const sendToTab = useCallback(
+    async (tabId: number, payload: unknown, frameIdOverride?: number): Promise<any> => {
+      if (!HAS_CHROME_TABS) return { ok: true };
+      const frameId = frameIdOverride ?? activeFrameIdRef.current ?? 0;
+      try {
+        return await chrome.tabs.sendMessage(tabId, payload, { frameId });
+      } catch {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId, frameIds: [frameId] },
+            files: ['content.js'],
+          });
+          await new Promise((r) => window.setTimeout(r, 140));
+          return await chrome.tabs.sendMessage(tabId, payload, { frameId });
+        } catch {
+          return null;
+        }
+      }
+    },
+    []
+  );
 
   const mappingBySelector = useMemo(
     () => new Map(appliedMappings.map((m) => [m.selector, m])),
@@ -499,10 +563,13 @@ const SidePanelApp: React.FC = () => {
         return;
       }
 
-      const res = await sendToTab(activeTab.id, { type: 'SCRAPE_FORM' });
+      const bestFrameId = await pickBestFormFrameId(activeTab.id);
+      activeFrameIdRef.current = bestFrameId;
+
+      const res = await sendToTab(activeTab.id, { type: 'SCRAPE_FORM' }, bestFrameId);
       if (res?.ok) {
         const scraped: ScrapedField[] = res.fields || [];
-        const finalUrl = res.url || activeTab.url || '';
+        const finalUrl = activeTab.url || res.url || '';
         setPageTitle(res.title || activeTab.title || 'Current Form');
         setPageUrl(finalUrl);
         setAllFields(scraped);
@@ -541,7 +608,7 @@ const SidePanelApp: React.FC = () => {
     } catch {
       setStatusMsg('Open a normal web page (or refresh it) to start filling.');
     }
-  }, [sendToTab, checkDuplicateTabs]);
+  }, [pickBestFormFrameId, sendToTab, checkDuplicateTabs]);
 
   useEffect(() => {
     void scanActivePage();

@@ -3,6 +3,7 @@ declare namespace chrome {
   namespace runtime {
     interface MessageSender {
       tab?: { id?: number; windowId?: number };
+      frameId?: number;
     }
     const lastError: { message?: string } | undefined;
     function getURL(path: string): string;
@@ -54,7 +55,7 @@ declare namespace chrome {
     function create(createProperties: { url: string }): Promise<Tab>;
     function update(tabId: number, updateProperties: { active?: boolean; url?: string }): Promise<Tab>;
     function remove(tabIds: number | number[]): Promise<void>;
-    function sendMessage(tabId: number, message: unknown): Promise<any>;
+    function sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<any>;
     const onActivated: {
       addListener(callback: (activeInfo: { tabId: number; windowId: number }) => void): void;
       removeListener(callback: (activeInfo: { tabId: number; windowId: number }) => void): void;
@@ -74,10 +75,15 @@ declare namespace chrome {
   }
 
   namespace scripting {
-    function executeScript(injection: {
-      target: { tabId: number };
+    interface InjectionResult<T = any> {
+      frameId: number;
+      result?: T;
+    }
+    function executeScript<T = any>(injection: {
+      target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
       files?: string[];
-    }): Promise<unknown[]>;
+      func?: () => T;
+    }): Promise<InjectionResult<T>[]>;
   }
 
   namespace sidePanel {

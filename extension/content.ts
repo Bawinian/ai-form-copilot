@@ -234,6 +234,8 @@ function startMultiPageFormObserver(): void {
 window.setTimeout(startMultiPageFormObserver, 1200);
 
 function mountPeekingOwlBadge(): void {
+  // Never mount duplicate floating pills inside embedded form iframes (Jotform, Typeform, etc.)
+  if (window !== window.top) return;
   if (document.getElementById(BADGE_HOST_ID)) return;
 
   const host = document.createElement('div');
