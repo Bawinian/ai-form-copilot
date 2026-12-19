@@ -216,7 +216,7 @@ export const ChatHome: React.FC<ChatHomeProps> = ({
   onParseSecureText,
   onStartFillInChat,
   hasCustomVault = true,
-  activeProfileName = 'Default',
+  activeProfileName = 'Demo',
   isDefaultProfile = true,
   onOpenMyInfo,
   onOpenTutorial,

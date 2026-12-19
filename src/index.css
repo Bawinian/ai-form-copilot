@@ -7989,3 +7989,181 @@ button:focus:not(:focus-visible),
     animation: none;
   }
 }
+
+/* =====================================================================
+   FIRST-LAUNCH SPOTLIGHT COACH-MARK TUTORIAL (4-PANEL CUTOUT + 5s SKIP)
+   ===================================================================== */
+
+.spotlight-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  pointer-events: none;
+}
+
+.spotlight-dim-panel {
+  position: fixed;
+  background: rgba(15, 23, 42, 0.72);
+  z-index: 1100;
+  pointer-events: auto;
+  transition: all 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes spotlightRingPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.65), 0 0 22px rgba(139, 92, 246, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(124, 58, 237, 0.4), 0 0 32px rgba(139, 92, 246, 0.75);
+  }
+}
+
+.spotlight-ring {
+  position: fixed;
+  pointer-events: none;
+  z-index: 1101;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.65), 0 0 24px rgba(139, 92, 246, 0.55);
+  animation: spotlightRingPulse 1.8s ease-in-out infinite;
+  transition: all 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.spotlight-arrow-svg {
+  position: fixed;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 1102;
+  overflow: visible;
+  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.45));
+}
+
+@keyframes spotlightTooltipIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.spotlight-tooltip {
+  position: fixed;
+  z-index: 1103;
+  pointer-events: auto;
+  box-sizing: border-box;
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 18px;
+  padding: 13px 15px;
+  border: 1.5px solid #ddd6fe;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.35);
+  animation: spotlightTooltipIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: top 220ms cubic-bezier(0.22, 1, 0.36, 1), left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.spotlight-tooltip-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.spotlight-step-kicker {
+  font-size: 0.67rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #7c3aed;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.spotlight-tooltip-title {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.25;
+  margin-bottom: 4px;
+}
+
+.spotlight-tooltip-body {
+  margin: 0 0 11px;
+  font-size: 0.8rem;
+  line-height: 1.42;
+  color: #475569;
+}
+
+.spotlight-tooltip-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.spotlight-cta-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: linear-gradient(135deg, #7c3aed, #6d28d9);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 800;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(124, 58, 237, 0.32);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.spotlight-cta-btn:hover {
+  filter: brightness(1.06);
+}
+
+.spotlight-cta-btn:active {
+  transform: scale(0.96);
+}
+
+@keyframes spotlightSkipFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.spotlight-skip-btn {
+  position: fixed;
+  right: 16px;
+  bottom: 20px;
+  z-index: 1105;
+  pointer-events: auto;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-family: inherit;
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  animation: spotlightSkipFadeIn 320ms ease-out forwards;
+}
+
+.spotlight-skip-btn:hover {
+  background: rgba(30, 41, 59, 0.88);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spotlight-ring,
+  .spotlight-tooltip,
+  .spotlight-skip-btn {
+    animation: none;
+  }
+}

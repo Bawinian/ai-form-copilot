@@ -25,6 +25,7 @@ import { FormFillaMascot, OwlIcon } from '../src/components/FormFillaMascot';
 import { MarkdownMessage } from '../src/components/MarkdownMessage';
 import { MemoryToast, type MemoryToastData } from '../src/components/MemoryToast';
 import { MyInfoView } from '../src/components/MyInfoView';
+import { SpotlightTutorial, type SpotlightStep } from '../src/components/SpotlightTutorial';
 import { VaultSuggestionStrip } from '../src/components/VaultSuggestionStrip';
 import { useChatController } from '../src/hooks/useChatController';
 import { useProjectedProgress } from '../src/hooks/useProjectedProgress';
@@ -52,10 +53,12 @@ import {
   deleteVaultEntry,
   getActiveProfileId,
   getEffectiveApiKey,
+  hasCompletedSpotlightTutorial,
   hasUserCustomizedVault,
   loadProfiles,
   loadSettings,
   loadVault,
+  markSpotlightTutorialDone,
   safeSaveVaultEntry,
   setActiveProfileId,
   upsertVaultEntry,
@@ -233,6 +236,10 @@ const SidePanelApp: React.FC = () => {
   const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
+  const [spotlightActive, setSpotlightActive] = useState<boolean>(
+    () => !hasCompletedSpotlightTutorial()
+  );
+  const [spotlightStep, setSpotlightStep] = useState<number>(0);
   const [vault, setVault] = useState<VaultEntry[]>(() => loadVault());
   const [settings] = useState<AppSettings>(() => loadSettings());
 
@@ -318,7 +325,65 @@ const SidePanelApp: React.FC = () => {
 
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) ??
-    profiles[0] ?? { id: DEFAULT_PROFILE_ID, name: 'Default', createdAt: 0 };
+    profiles[0] ?? { id: DEFAULT_PROFILE_ID, name: 'Demo', createdAt: 0 };
+
+  // Auto-advance spotlight when the user opens the real profile dropdown on Step 0
+  useEffect(() => {
+    if (spotlightActive && spotlightStep === 0 && profileMenuOpen) {
+      setSpotlightStep(1);
+    }
+  }, [spotlightActive, spotlightStep, profileMenuOpen]);
+
+  const finishSpotlight = () => {
+    markSpotlightTutorialDone();
+    setSpotlightActive(false);
+    setSpotlightStep(0);
+  };
+
+  const spotlightSteps: SpotlightStep[] = [
+    {
+      id: 'profile-pill',
+      targetSelector: '.profile-pill-btn',
+      title: 'Choose your profile first',
+      body: 'You start in Demo mode (sample details). Tap Demo above to test right away or create your own profile.',
+      ctaLabel: 'Open profiles →',
+      shape: 'pill',
+      onCtaClick: () => {
+        setProfileMenuOpen(true);
+        setSpotlightStep(1);
+      },
+    },
+    {
+      id: 'profile-dropdown',
+      targetSelector: '.profile-dropdown',
+      title: 'Stay in Demo or add yours',
+      body: 'Pick Demo to test with sample data, or type your name below and tap + to create your personal profile.',
+      ctaLabel: 'Keep Demo →',
+      shape: 'rect',
+      padding: 6,
+      onCtaClick: () => {
+        setProfileMenuOpen(false);
+        setSpotlightStep(2);
+      },
+    },
+    tab === 'fill'
+      ? {
+          id: 'laser-fill-cta',
+          targetSelector: '.ext-hero-laser-btn',
+          title: 'Tap Laser Fill anytime',
+          body: 'Watch the purple laser glide through every box on this page — it fills fast and never auto-submits.',
+          ctaLabel: 'Start using RapidFill →',
+          shape: 'rect',
+        }
+      : {
+          id: 'composer-bar',
+          targetSelector: '.composer-bar',
+          title: 'Paste any link or tell Owl about you',
+          body: 'Paste a scholarship/job link, drop a screenshot, or chat your details naturally — RapidFill never submits without you.',
+          ctaLabel: 'Start using RapidFill →',
+          shape: 'rect',
+        },
+  ];
 
   const getActiveTab = async (): Promise<chrome.tabs.Tab | null> => {
     if (!HAS_CHROME_TABS) return null;
@@ -705,6 +770,9 @@ const SidePanelApp: React.FC = () => {
     setActiveProfileIdState(valid);
     setVault(loadVault(valid));
     setProfileMenuOpen(false);
+    if (spotlightActive && spotlightStep <= 1) {
+      setSpotlightStep(2);
+    }
   };
 
   const handleCreateProfile = (e: React.FormEvent) => {
@@ -716,6 +784,9 @@ const SidePanelApp: React.FC = () => {
     setVault(loadVault(created.id));
     setNewProfileName('');
     setProfileMenuOpen(false);
+    if (spotlightActive && spotlightStep <= 1) {
+      setSpotlightStep(2);
+    }
   };
 
   const handleDeleteProfile = (id: string, e: React.MouseEvent) => {
@@ -2212,6 +2283,15 @@ const SidePanelApp: React.FC = () => {
           pushMemoryToast('saved', `Restored "${entry.label}" to My Info`);
         }}
       />
+
+      {spotlightActive && (
+        <SpotlightTutorial
+          steps={spotlightSteps}
+          stepIndex={spotlightStep}
+          onNext={() => setSpotlightStep((s) => Math.min(s + 1, spotlightSteps.length - 1))}
+          onFinish={finishSpotlight}
+        />
+      )}
     </div>
   );
 };

@@ -15,7 +15,7 @@ export interface VaultProfile {
 }
 
 const DEFAULT_PROFILES: VaultProfile[] = [
-  { id: DEFAULT_PROFILE_ID, name: 'Default', createdAt: 0 },
+  { id: DEFAULT_PROFILE_ID, name: 'Demo', createdAt: 0 },
 ];
 
 function vaultKeyForProfile(profileId: string): string {
@@ -36,10 +36,21 @@ export function loadProfiles(): VaultProfile[] {
     if (!raw) return DEFAULT_PROFILES;
     const parsed = JSON.parse(raw) as VaultProfile[];
     if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_PROFILES;
-    if (!parsed.some((p) => p.id === DEFAULT_PROFILE_ID)) {
-      return [...DEFAULT_PROFILES, ...parsed];
+    let changed = false;
+    const normalized = parsed.map((p) => {
+      if (p.id === DEFAULT_PROFILE_ID && p.name === 'Default') {
+        changed = true;
+        return { ...p, name: 'Demo' };
+      }
+      return p;
+    });
+    if (changed) {
+      saveProfiles(normalized);
     }
-    return parsed;
+    if (!normalized.some((p) => p.id === DEFAULT_PROFILE_ID)) {
+      return [...DEFAULT_PROFILES, ...normalized];
+    }
+    return normalized;
   } catch {
     return DEFAULT_PROFILES;
   }
@@ -101,6 +112,24 @@ export function hasUserCustomizedVault(profileId = getActiveProfileId()): boolea
 export function markVaultCustomized(profileId = getActiveProfileId()): void {
   try {
     localStorage.setItem(customizedKeyForProfile(profileId), '1');
+  } catch {
+    // ignore
+  }
+}
+
+const SPOTLIGHT_TUTORIAL_KEY = 'rapidfill_spotlight_tutorial_v1';
+
+export function hasCompletedSpotlightTutorial(): boolean {
+  try {
+    return localStorage.getItem(SPOTLIGHT_TUTORIAL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markSpotlightTutorialDone(): void {
+  try {
+    localStorage.setItem(SPOTLIGHT_TUTORIAL_KEY, '1');
   } catch {
     // ignore
   }
